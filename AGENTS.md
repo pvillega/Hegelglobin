@@ -1,0 +1,2 @@
+- For Blood work, load the `blood` skill from your Amp profile. If the CLI is missing in an orb, run `.agents/setup`.
+- From the directory containing `package.blood`, run `blood test` while editing, then `blood check` and `blood lint`. For binaries, run `blood build` and use `blood run` to launch them.
