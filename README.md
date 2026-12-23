@@ -4,10 +4,38 @@ Hegelglobin runs [Hegel](https://hegel.dev) property tests inside native
 [Blood](https://blood-lang.org/) tests. Write a predicate in Blood. Hegel
 generates inputs and shrinks a failure to a small example you can replay.
 
+**[Agent quick start](.agents/skills/testing-with-hegelglobin/SKILL.md)** · [First Blood test](#use-it-in-another-package) · [Property testing guide](docs/testing.md) · [Generators](#write-a-property)
+
+For example, a function that rounds down when counting pages can lose the last
+few rows of a report. Give Hegel a range of row counts and ask whether every
+row fits. It can reduce a failing report to **one row**. The example below
+shows the bug, its fix and how to replay the same input.
+
+## When to use Hegelglobin
+
 Blood already has [tape tests and `verify`](https://github.com/anomalyco/blood/blob/v0.0.20/docs/guide/testing.md).
-Use those if you need Blood's VM, `--fuzz` or `bt1_` replay. Use Hegelglobin
-when porting a property from another Hegel frontend, checking a Blood
-implementation against a reference, or trying another search and shrink strategy.
+Keep those for Blood's VM, `--fuzz` and `bt1_` replay. Hegelglobin gives you a
+second generator and shrinker for native tests. Use it to:
+
+- Test standard library contracts, such as whether parsing a formatted integer returns the original value.
+- Compare two implementations on each generated input, such as an optimized search and a simple scan.
+- Share a failing input with another Hegel frontend. We've replayed compatible integer examples in both directions between Blood and Python.
+
+## Quick start for agents
+
+The [Hegelglobin skill](.agents/skills/testing-with-hegelglobin/SKILL.md) adapts
+[Hegel's official testing skill](https://github.com/hegeldev/hegel-skill) to
+Hegelglobin. Amp discovers it in this checkout. To install just the skill in
+another project, run this from that project's root:
+
+```sh
+amp skill add pvillega/Hegelglobin/.agents/skills/testing-with-hegelglobin
+```
+
+The skill contains instructions. Your project still needs the
+[native library and test dependency](#use-it-in-another-package). Try asking:
+
+> Use testing-with-hegelglobin to test our parser. Check valid inputs against an independent reference and test malformed inputs separately. Reproduce any failure in a plain Blood test.
 
 ## Run the suite
 
@@ -64,6 +92,9 @@ test "all rows fit on the pages" {
     }
 }
 ```
+
+Blood 0.0.20's linter can flag `conditional_assert` on this shorthand. For a
+lint-clean test, use [`check` with an explicit assertion](docs/testing.md#choose-a-property-that-can-catch-a-wrong-answer).
 
 Change the formula to `rows / 25` to see shrinking in action. One row needs a
 page, but the broken function gives it zero. The test fails with:
