@@ -1,0 +1,369 @@
+namespace hegelglobin
+
+// Bytes around every boundary in Unicode Table 3-7.
+priv const EDGE_BYTES: [u8; 24] = [0, 65, 127, 128, 143, 144, 159, 160, 191, 192, 193, 194, 223, 224, 225, 237, 238, 239, 240, 241, 243, 244, 245, 255]
+
+/// Bytes that are often UTF-8 and often almost UTF-8, long enough for the vector paths.
+priv fn draw_utf8ish(mut tc: Case) -> Option<Vec<u8>> needs { Engine } {
+    let out: Vec<u8> = []
+    let n = tc.integer(0, 80)?
+    for _ in 0..n.to_u64() {
+        let kind = tc.integer(0, 9)?
+        if kind < 4 {
+            out.push(tc.unsigned(32, 126)?.to_u8())
+        } else if kind < 7 {
+            let s = std.text.from_scalar(tc.unsigned(128, 0x10ffff)?.to_u32())
+            for i in 0..s.len() { out.push(s.byte(i)) }
+        } else if kind < 9 {
+            out.push(EDGE_BYTES[tc.unsigned(0, 23)?])
+        } else {
+            out.push(tc.unsigned(0, 255)?.to_u8())
+        }
+    }
+    .Some(out)
+}
+
+/// Lossy decoding by Unicode's maximal-subpart rule, and the first byte that cannot continue a
+/// scalar (the length for a cut-short tail, or `u64.MAX` when valid), written from Table 3-7 without any std decoding.
+priv struct Lossy { out: Vec<u8>, first_bad: u64 }
+
+priv fn ref_lossy(bs: [u8]) -> Lossy {
+    let out: Vec<u8> = []
+    let bad = std.u64.MAX
+    let n = bs.len
+    let i = 0u64
+    while i < n {
+        let b = bs[i]
+        if b < 128 { out.push(b); i += 1; continue }
+        let need = 0u64
+        let lo = 128u8
+        let hi = 191u8
+        if b >= 194 && b <= 223 { need = 1 }
+        else if b == 224 { need = 2; lo = 160 }
+        else if b == 237 { need = 2; hi = 159 }
+        else if b >= 225 && b <= 239 { need = 2 }
+        else if b == 240 { need = 3; lo = 144 }
+        else if b >= 241 && b <= 243 { need = 3 }
+        else if b == 244 { need = 3; hi = 143 }
+        let j = i + 1
+        let ok = need > 0
+        for k in 0..need {
+            let l = if k == 0 { lo } else { 128u8 }
+            let h = if k == 0 { hi } else { 191u8 }
+            if j >= n || bs[j] < l || bs[j] > h { ok = false; break }
+            j += 1
+        }
+        if ok {
+            for x in i..j { out.push(bs[x]) }
+        } else {
+            if bad == std.u64.MAX { bad = if need == 0 { i } else { j } }
+            out.push(239); out.push(191); out.push(189)
+        }
+        i = j
+    }
+    Lossy { out, first_bad: bad }
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn strict_at(bs: [u8]) -> u64 {
+    try { let _ = std.text.from_utf8_slice(bs)?; std.u64.MAX } catch { std.Malformed { at } => at }
+}
+
+test "from_utf8_lossy replaces each maximal ill-formed subpart once" {
+    provide { Engine } {
+        let result = check(seed: 21, trials: 3000) { mut tc =>
+            let bs = draw_utf8ish(mut tc)?
+            let want = ref_lossy(bs)
+            let got = std.text.from_utf8_lossy(bs)
+            let b = std.text.Builder.new()
+            b.push_utf8_lossy(bs)
+            .Some(same_bytes(std.bytes.of_str(got), want.out) && same_bytes(std.bytes.of_str(b.finish()), want.out))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "strict UTF-8 decoding accepts exactly the valid inputs" {
+    provide { Engine } {
+        let result = check(seed: 22, trials: 3000) { mut tc =>
+            let bs = draw_utf8ish(mut tc)?
+            let want = ref_lossy(bs)
+            let at = strict_at(bs)
+            .Some(at == want.first_bad)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "scalars re-encode to the same text and boundaries match the bytes" {
+    provide { Engine } {
+        let result = check(seed: 23, trials: 2000) { mut tc =>
+            let s = tc.text(0, 40)?
+            let rebuilt = ""
+            let n = 0u64
+            for c: u32 in s.chars() { std.text.push_scalar(mut rebuilt, c); n += 1 }
+            let ok = rebuilt == s && n == std.text.char_count(s)
+            let floor = 0u64
+            for at in 0..s.len() + 3 {
+                let boundary = at <= s.len() && (at == s.len() || (s.byte(at) & 192) != 128)
+                if boundary { floor = at }
+                let want_floor = if at > s.len() { s.len() } else { floor }
+                ok = ok && s.is_char_boundary(at) == boundary && s.floor_char_boundary(at) == want_floor
+            }
+            .Some(ok)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+priv const PIECES: [str; 16] = ["a", "b", "ab", "ba", "aa", "é", "€", "𝄞", "\r", "\n", " ", "\t", "\u{b}", "\u{c}", "A", "z"]
+
+priv fn draw_small(mut tc: Case, max: i64) -> Option<str> needs { Engine } {
+    let s = ""
+    let n = tc.integer(0, max)?
+    for _ in 0..n.to_u64() { s.push(PIECES[tc.unsigned(0, 15)?]) }
+    .Some(s)
+}
+
+priv fn at_matches(s: str, i: u64, needle: str) -> bool {
+    if i > s.len() || s.len() - i < needle.len() { return false }
+    for k in 0..needle.len() { if s.byte(i + k) != needle.byte(k) { return false } }
+    true
+}
+
+priv fn naive_find(s: str, needle: str, from: u64) -> u64 {
+    let i = from
+    while i + needle.len() <= s.len() {
+        if at_matches(s, i, needle) { return i }
+        i += 1
+    }
+    std.u64.MAX
+}
+
+priv fn naive_rfind(s: str, needle: str) -> u64 {
+    if needle.len() > s.len() { return std.u64.MAX }
+    let i = s.len() - needle.len() + 1
+    while i > 0 {
+        i -= 1
+        if at_matches(s, i, needle) { return i }
+    }
+    std.u64.MAX
+}
+
+/// Non-overlapping left-to-right matches of a non-empty `sep`.
+priv fn naive_split(s: str, sep: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < s.len() {
+        if at_matches(s, i, sep) {
+            parts.push(s[start..i].clone())
+            i += sep.len()
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    parts.push(s[start..s.len()].clone())
+    parts
+}
+
+priv fn same_strs(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn naive_replace(s: str, from: str, to: str) -> str {
+    let parts = naive_split(s, from)
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(to) }
+        out.push(parts[i])
+    }
+    out
+}
+
+test "search agrees with a naive byte scan" {
+    provide { Engine } {
+        let result = check(seed: 24, trials: 3000) { mut tc =>
+            let s = draw_small(mut tc, 30)?
+            let needle = draw_small(mut tc, 3)?
+            if needle == "" { return .None }
+            let from = tc.unsigned(0, s.len() + 2)?
+            let first = naive_find(s, needle, 0)
+            let last = naive_rfind(s, needle)
+            .Some((s.find_from(needle, from) ?? std.u64.MAX) == naive_find(s, needle, from)
+                && (s.find(needle) ?? std.u64.MAX) == first
+                && (std.text.rfind(s, needle) ?? std.u64.MAX) == last
+                && s.contains(needle) == (first != std.u64.MAX)
+                && s.starts_with(needle) == at_matches(s, 0, needle)
+                && s.ends_with(needle) == (needle.len() <= s.len() && at_matches(s, s.len() - needle.len(), needle))
+                && std.text.count(s, needle) == naive_split(s, needle).len() - 1
+                && (std.text.find_sub_in(s, std.num.min(from, s.len()), s.len(), needle) ?? std.u64.MAX)
+                    == naive_find(s[0..s.len()], needle, std.num.min(from, s.len())))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "split, splitn, replace and join agree with naive versions" {
+    provide { Engine } {
+        let result = check(seed: 25, trials: 3000) { mut tc =>
+            let s = draw_small(mut tc, 30)?
+            let sep = draw_small(mut tc, 3)?
+            if sep == "" { return .None }
+            let to = draw_small(mut tc, 3)?
+            let n = tc.unsigned(0, 6)?
+            let parts = naive_split(s, sep)
+            let want_n: Vec<str> = []
+            if n > 0 {
+                let rest_from = 0u64
+                for i in 0..parts.len() {
+                    if i + 1 < n { want_n.push(parts[i].clone()); rest_from += parts[i].len() + sep.len() } else { break }
+                }
+                if want_n.len() < parts.len() { want_n.push(s[rest_from..s.len()].clone()) }
+            }
+            .Some(same_strs(s.split(sep), parts)
+                && same_strs(std.text.splitn(s, sep, n), want_n)
+                && std.text.join(s.split(sep), sep) == s
+                && s.replace(sep, to) == naive_replace(s, sep, to))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+priv fn is_ws(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 12 || b == 13 }
+
+test "trim, lines and split_whitespace agree with naive versions" {
+    provide { Engine } {
+        let result = check(seed: 26, trials: 3000) { mut tc =>
+            let s = draw_small(mut tc, 30)?
+            let a = 0u64
+            while a < s.len() && is_ws(s.byte(a)) { a += 1 }
+            let b = s.len()
+            while b > a && is_ws(s.byte(b - 1)) { b -= 1 }
+            let lines = naive_split(s, "\n")
+            if lines[lines.len() - 1] == "" { let _ = lines.pop() ?? "" }
+            let want_lines: Vec<str> = []
+            for l in lines {
+                want_lines.push(if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() })
+            }
+            let words: Vec<str> = []
+            let i = 0u64
+            while i < s.len() {
+                if is_ws(s.byte(i)) { i += 1; continue }
+                let j = i
+                while j < s.len() && !is_ws(s.byte(j)) { j += 1 }
+                words.push(s[i..j].clone())
+                i = j
+            }
+            let z = 0u64
+            while z < s.len() && is_ws(s.byte(z)) { z += 1 }
+            let y = s.len()
+            while y > 0 && is_ws(s.byte(y - 1)) { y -= 1 }
+            .Some(s.trim() == s[a..b] && std.text.trim_start(s) == s[z..s.len()] && std.text.trim_end(s) == s[0..y]
+                && same_strs(s.lines(), want_lines) && same_strs(std.text.split_whitespace(s), words))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+priv fn naive_cmp(a: str, b: str) -> Ordering {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a.byte(i) < b.byte(i) { return .Less }
+        if a.byte(i) > b.byte(i) { return .Greater }
+    }
+    if a.len() < b.len() { .Less } else if a.len() > b.len() { .Greater } else { .Equal }
+}
+
+test "cmp orders bytes lexicographically" {
+    provide { Engine } {
+        let result = check(seed: 27, trials: 3000) { mut tc =>
+            let prefix = draw_small(mut tc, 30)?
+            let a = prefix.concat(draw_small(mut tc, 3)?)
+            let b = prefix.concat(draw_small(mut tc, 3)?)
+            .Some(std.text.cmp(a, b) == naive_cmp(a, b) && std.text.cmp(b, a) == naive_cmp(b, a))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+/// Optimal string alignment distance over bytes, the full matrix.
+priv fn naive_osa(a: str, b: str) -> u64 {
+    let n = a.len()
+    let m = b.len()
+    let d: Vec<u64> = []
+    for i in 0..n + 1 { for j in 0..m + 1 { d.push(if i == 0 { j } else if j == 0 { i } else { 0 }) } }
+    let w = m + 1
+    for i in 1..n + 1 {
+        for j in 1..m + 1 {
+            let cost: u64 = if a.byte(i - 1) == b.byte(j - 1) { 0 } else { 1 }
+            let v = std.num.min(std.num.min(d[(i - 1) * w + j] + 1, d[i * w + j - 1] + 1), d[(i - 1) * w + j - 1] + cost)
+            if i > 1 && j > 1 && a.byte(i - 1) == b.byte(j - 2) && a.byte(i - 2) == b.byte(j - 1) {
+                v = std.num.min(v, d[(i - 2) * w + j - 2] + 1)
+            }
+            d[i * w + j] = v
+        }
+    }
+    d[n * w + m]
+}
+
+test "damerau_levenshtein matches the full OSA matrix within the cap" {
+    provide { Engine } {
+        let result = check(seed: 28, trials: 3000) { mut tc =>
+            let a = draw_small(mut tc, 10)?
+            let b = draw_small(mut tc, 10)?
+            let cap = tc.unsigned(0, 8)?
+            let d = naive_osa(a, b)
+            let want: Option<u64> = if d <= cap { .Some(d) } else { .None }
+            .Some(std.text.damerau_levenshtein(a, b, cap) == want)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "case folding helpers agree with per-byte ASCII folding" {
+    provide { Engine } {
+        let result = check(seed: 29, trials: 3000) { mut tc =>
+            let s = draw_small(mut tc, 30)?
+            let t = draw_small(mut tc, 30)?
+            let lo = std.text.ascii_lower_str(s)
+            let up = std.text.ascii_upper_str(s)
+            let ok = lo.len() == s.len() && up.len() == s.len()
+            for i in 0..s.len() {
+                ok = ok && lo.byte(i) == std.text.ascii_lower(s.byte(i)) && up.byte(i) == std.text.ascii_upper(s.byte(i))
+            }
+            let needle = draw_small(mut tc, 3)?
+            if needle == "" { return .Some(ok) }
+            let from = tc.unsigned(0, s.len())?
+            .Some(ok && std.text.eq_ignore_ascii_case(s, t) == (lo == std.text.ascii_lower_str(t))
+                && (std.text.find_fold_from(s, needle, from) ?? std.u64.MAX) == naive_find(lo, std.text.ascii_lower_str(needle), from))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "repeat and replace_ascii_byte agree with naive versions" {
+    provide { Engine } {
+        let result = check(seed: 30, trials: 2000) { mut tc =>
+            let s = draw_small(mut tc, 6)?
+            let n = tc.unsigned(0, 20)?
+            let want = ""
+            for _ in 0..n { want.push(s) }
+            let from = tc.unsigned(0, 127)?.to_u8()
+            let to = tc.unsigned(0, 127)?.to_u8()
+            let rep = std.text.replace_ascii_byte(s, from, to)
+            let ok = rep.len() == s.len()
+            for i in 0..s.len() { ok = ok && rep.byte(i) == (if s.byte(i) == from { to } else { s.byte(i) }) }
+            .Some(ok && std.text.repeat(s, n) == want)
+        }
+        assert diagnostic(result) == ""
+    }
+}

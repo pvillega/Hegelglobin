@@ -104,6 +104,10 @@ pub fn check(options: Options, body: |mut Case| -> Option<bool>) -> Outcome need
 @inline
 pub fn property(options: Options, body: |mut Case| -> Option<bool>) needs { Engine, std.test.Asserts } {
     let result = check(options) { mut tc => body(mut tc) }
+    assert diagnostic(result) == ""
+}
+
+priv fn diagnostic(result: Outcome) -> str needs { Engine } {
     let diagnostic = match result {
         .Passed => "",
         .Error(message) => "Hegel error: ${message}",
@@ -114,5 +118,5 @@ pub fn property(options: Options, body: |mut Case| -> Option<bool>) needs { Engi
     }
     // Blood truncates long assertion operands. Preserve the entire replay token.
     if diagnostic.len() > 200 { Native.print(diagnostic) }
-    assert diagnostic == ""
+    diagnostic
 }

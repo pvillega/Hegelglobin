@@ -1,0 +1,226 @@
+namespace hegelglobin
+
+priv fn leap(y: i64) -> bool { (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
+
+priv fn month_len(y: i64, m: u64) -> u64 {
+    if m == 2 { return if leap(y) { 29 } else { 28 } }
+    if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+}
+
+/// Days from 1970-01-01, counted year by year and month by month.
+priv fn naive_days(y: i64, m: u64, d: u64) -> i64 {
+    let n: i64 = 0
+    if y >= 1970 {
+        for yy in 1970..y { n += if leap(yy) { 366 } else { 365 } }
+    } else {
+        for yy in y..1970 { n -= if leap(yy) { 366 } else { 365 } }
+    }
+    for mm in 1..m { n += month_len(y, mm).to_i64() }
+    n + d.to_i64() - 1
+}
+
+priv fn mkdate(y: i64, m: u64, d: u64) -> Option<std.time.Date> {
+    (try std.time.date(y.to_i32(), std.time.Month(m.to_u8()), std.time.Day(d.to_u8()))).ok()
+}
+
+priv fn same_date(a: std.time.Date, y: i64, m: u64, d: u64) -> bool {
+    a.year.to_i64() == y && a.month.to_u64() == m && a.day.to_u64() == d
+}
+
+test "civil day numbers match counting days one year at a time" {
+    provide { Engine } {
+        let result = check(seed: 81, trials: 2000) { mut tc =>
+            let y = tc.integer(-2500, 4500)?
+            let m = tc.unsigned(1, 12)?
+            let d = tc.unsigned(1, 31)?
+            let made = mkdate(y, m, d)
+            if d > month_len(y, m) { return .Some(made.is_none()) }
+            let .Some(date) = made else { return .Some(false) }
+            let n = naive_days(y, m, d)
+            let wd: [std.time.Weekday; 7] = [.Mon, .Tue, .Wed, .Thu, .Fri, .Sat, .Sun]
+            let back = std.time.civil_from_days(n)
+            .Some(std.time.days_from_civil(date) == n && same_date(back, y, m, d)
+                && std.time.weekday(date) == wd[(((n % 7) + 7 + 3) % 7).to_u64()]
+                && std.time.is_leap(y.to_i32()) == leap(y)
+                && std.time.days_in_month(y.to_i32(), std.time.Month(m.to_u8())).to_u64() == month_len(y, m))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "civil conversions round trip across all i32 years" {
+    provide { Engine } {
+        let result = check(seed: 82, trials: 3000) { mut tc =>
+            let y = tc.integer(std.i32.MIN.to_i64(), std.i32.MAX.to_i64())?
+            let m = tc.unsigned(1, 12)?
+            let d = tc.unsigned(1, month_len(y, m))?
+            let .Some(date) = mkdate(y, m, d) else { return .Some(false) }
+            let n = std.time.days_from_civil(date)
+            let next: Option<std.time.Date> = if d < month_len(y, m) { mkdate(y, m, d + 1) } else if m < 12 { mkdate(y, m + 1, 1) } else if y < std.i32.MAX.to_i64() { mkdate(y + 1, 1, 1) } else { .None }
+            let step_ok = match next { .Some(nd) => std.time.days_from_civil(nd) == n + 1, .None => true }
+            .Some(same_date(std.time.civil_from_days(n), y, m, d) && step_ok)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "add_months clamps the day to the target month" {
+    provide { Engine } {
+        let result = check(seed: 83, trials: 3000) { mut tc =>
+            let y = tc.integer(-3000, 3000)?
+            let m = tc.unsigned(1, 12)?
+            let d = tc.unsigned(1, month_len(y, m))?
+            let k = tc.integer(-30000, 30000)?
+            let .Some(date) = mkdate(y, m, d) else { return .Some(false) }
+            let total = y * 12 + (m - 1).to_i64() + k
+            let ty = if total >= 0 { total / 12 } else { (total - 11) / 12 }
+            let tm = (total - ty * 12 + 1).to_u64()
+            let td = std.num.min(d, month_len(ty, tm))
+            let got = std.time.add_months(date, k)
+            let gd = std.time.add_days(date, k)
+            .Some(same_date(got, ty, tm, td) && std.time.days_from_civil(gd) == std.time.days_from_civil(date) + k)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+priv fn pad(x: u64, w: u64) -> str {
+    let s = ""
+    std.text.push_u64_pad_start(mut s, x, w, std.text.Char(48))
+    s
+}
+
+test "RFC 3339 parsing matches the civil arithmetic and formatting round trips" {
+    provide { Engine } {
+        let result = check(seed: 84, trials: 3000) { mut tc =>
+            let y = tc.integer(1678, 2261)?
+            let m = tc.unsigned(1, 12)?
+            let d = tc.unsigned(1, month_len(y, m))?
+            let h = tc.unsigned(0, 23)?
+            let mi = tc.unsigned(0, 59)?
+            let s = tc.unsigned(0, 59)?
+            let digits = tc.unsigned(0, 12)?
+            let frac = ""
+            for _ in 0..digits { std.text.push_u64(mut frac, tc.unsigned(0, 9)?) }
+            let off_min = tc.integer(-1439, 1439)?
+            let z = tc.integer(0, 2)?
+            let text = "${y}-${pad(m, 2)}-${pad(d, 2)}T${pad(h, 2)}:${pad(mi, 2)}:${pad(s, 2)}"
+            if digits > 0 { text.push(".${frac}") }
+            let off: i64 = 0
+            if z == 0 { text.push("Z") } else {
+                off = off_min
+                let a = if off < 0 { (0 - off).to_u64() } else { off.to_u64() }
+                text.push(if off < 0 { "-" } else { "+" })
+                text.push("${pad(a / 60, 2)}:${pad(a % 60, 2)}")
+            }
+            let nine = frac.concat("000000000")[0..9].clone()
+            let nanos = std.num.parse_u64(nine) ?? 0
+            let secs = naive_days(y, m, d) * 86400 + (h * 3600 + mi * 60 + s).to_i64() - off * 60
+            // The instant must fit in i64 nanoseconds; skip the edges.
+            if secs < -9223372036 || secs > 9223372035 { return .None }
+            let want = secs * 1000000000 + nanos.to_i64()
+            let got = try std.time.parse_rfc3339(text)
+            let .Ok(ts) = got else { return .Some(false) }
+            let again = try std.time.parse_rfc3339(std.time.format_rfc3339(ts))
+            .Some(ts.ns == want && again is .Ok(t2) && t2.ns == want)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "format_rfc3339 prints the shortest exact UTC text" {
+    provide { Engine } {
+        let result = check(seed: 85, trials: 3000) { mut tc =>
+            let ns = tc.integer(std.i64.MIN, std.i64.MAX)?
+            let secs = ns / 1000000000
+            let r = ns % 1000000000
+            if r < 0 { secs -= 1; r += 1000000000 }
+            let nano = r.to_u64()
+            let days = if secs >= 0 { secs / 86400 } else { (secs + 1) / 86400 - 1 }
+            let rem = (secs - days * 86400).to_u64()
+            let date = std.time.civil_from_days(days)
+            let want = "${pad(date.year.to_u64(), 4)}-${pad(date.month.to_u64(), 2)}-${pad(date.day.to_u64(), 2)}T${pad(rem / 3600, 2)}:${pad(rem / 60 % 60, 2)}:${pad(rem % 60, 2)}"
+            if nano > 0 {
+                let f = pad(nano, 9)
+                let end = 9u64
+                while f.byte(end - 1) == 48 { end -= 1 }
+                want.push(".${f[0..end]}")
+            }
+            want.push("Z")
+            .Some(std.time.format_rfc3339(std.time.Timestamp { ns }) == want)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "UUID text round trips in either case and after() is the next id" {
+    provide { Engine } {
+        let result = check(seed: 86, trials: 3000) { mut tc =>
+            let hi = tc.unsigned(0, std.u64.MAX)?
+            let lo = tc.unsigned(0, std.u64.MAX)?
+            let u = std.Uuid { hi, lo }
+            let t = u.text()
+            let want = "${std.text.fmt_hex_u64(hi >> 32, 8)}-${std.text.fmt_hex_u64((hi >> 16) & 0xffff, 4)}-${std.text.fmt_hex_u64(hi & 0xffff, 4)}-${std.text.fmt_hex_u64(lo >> 48, 4)}-${std.text.fmt_hex_u64(lo & 0xffff_ffff_ffff, 12)}"
+            let back = std.Uuid.parse(t) ?? std.Uuid.nil()
+            let up = std.Uuid.parse(std.text.ascii_upper_str(t)) ?? std.Uuid.nil()
+            .Some(t == want && back == u && up == u)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "UTF-16 and WTF-8 conversions are lossless and agree on well-formed text" {
+    provide { Engine } {
+        let result = check(seed: 87, trials: 3000) { mut tc =>
+            let n = tc.integer(0, 40)?
+            let units: Vec<u16> = []
+            for _ in 0..n.to_u64() {
+                let k = tc.integer(0, 3)?
+                units.push(if k == 0 { tc.unsigned(0xd800, 0xdfff)?.to_u16() } else if k == 1 { tc.unsigned(0, 127)?.to_u16() } else { tc.unsigned(0, 0xffff)?.to_u16() })
+            }
+            // A reference decode: pairs join, every unpaired surrogate becomes U+FFFD.
+            let lossy = ""
+            let first_bad = std.u64.MAX
+            let i = 0u64
+            while i < units.len() {
+                let u = units[i].to_u32()
+                if u >= 0xd800 && u <= 0xdbff && i + 1 < units.len() && units[i + 1] >= 0xdc00 && units[i + 1] <= 0xdfff {
+                    std.text.push_scalar(mut lossy, 0x10000 + ((u - 0xd800) << 10) + (units[i + 1].to_u32() - 0xdc00))
+                    i += 2
+                } else {
+                    if u >= 0xd800 && u <= 0xdfff {
+                        lossy.push("\u{fffd}")
+                        if first_bad == std.u64.MAX { first_bad = i }
+                    } else { std.text.push_scalar(mut lossy, u) }
+                    i += 1
+                }
+            }
+            let strict = try std.utf16.utf16_to_utf8_strict(units)
+            let strict_ok = match strict {
+                .Ok(s) => first_bad == std.u64.MAX && s == lossy,
+                .Err(e) => e.at == first_bad,
+            }
+            let wtf = std.utf16.utf16_to_wtf8(units)
+            let round = std.utf16.wtf8_to_utf16(wtf) ?? []
+            // Converting in two chunks must give the same WTF-8 as converting at once.
+            let cut = tc.unsigned(0, units.len())?
+            let chunked: Vec<u8> = []
+            std.utf16.utf16_to_wtf8_into(units.view_of()[0..cut], mut chunked)
+            std.utf16.utf16_to_wtf8_into(units.view_of()[cut..units.len()], mut chunked)
+            let back16: Vec<u16> = []
+            let ok16 = true
+            if first_bad == std.u64.MAX { back16 = std.utf16.utf8_to_utf16(lossy) }
+            for k in 0..back16.len() { ok16 = ok16 && back16[k] == units[k] }
+            .Some(strict_ok && std.utf16.utf16_to_utf8_lossy(units) == lossy
+                && round.len() == units.len() && same_u16(round, units) && same_bytes(chunked, wtf)
+                && (first_bad != std.u64.MAX || (back16.len() == units.len() && ok16)))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+priv fn same_u16(a: [u16], b: [u16]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
+}

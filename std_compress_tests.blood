@@ -1,0 +1,112 @@
+namespace hegelglobin
+
+/// Compressible data: Hegel picks the structure (literal runs, byte runs, back-references), and a
+/// seeded xorshift fills the literals so long inputs need few draws.
+priv fn draw_corpus(mut tc: Case) -> Option<Vec<u8>> needs { Engine } {
+    let out: Vec<u8> = []
+    let state = tc.unsigned(1, std.u64.MAX)?
+    let segments = tc.integer(0, 12)?
+    for _ in 0..segments.to_u64() {
+        let kind = tc.integer(0, 3)?
+        let len = if tc.boolean()? { tc.unsigned(0, 40)? } else { tc.unsigned(0, 40000)? }
+        if kind == 0 || out.len() == 0 {
+            let alphabet = tc.unsigned(1, 256)?
+            for _ in 0..len {
+                state = state ^ (state << 13)
+                state = state ^ (state >> 7)
+                state = state ^ (state << 17)
+                out.push((state % alphabet).to_u8())
+            }
+        } else if kind == 1 {
+            let b = tc.unsigned(0, 255)?.to_u8()
+            for _ in 0..len { out.push(b) }
+        } else {
+            // Copy from `dist` bytes back, overlapping allowed, near or past the 32 KiB window.
+            let dist = if tc.boolean()? { tc.unsigned(1, std.num.min(out.len(), 300))? } else { tc.unsigned(1, out.len())? }
+            for _ in 0..len { out.push(out[out.len() - dist]) }
+        }
+    }
+    .Some(out)
+}
+
+priv fn ref_adler32(bs: [u8]) -> u32 {
+    let a = 1u64
+    let b = 0u64
+    for i in 0..bs.len { a = (a + bs[i].to_u64()) % 65521; b = (b + a) % 65521 }
+    ((b << 16) | a).to_u32()
+}
+
+test "deflate, zlib and gzip round trip at every level" {
+    provide { Engine } {
+        let result = check(seed: 71, trials: 300) { mut tc =>
+            let data = draw_corpus(mut tc)?
+            let level = tc.unsigned(0, 9)?.to_u8()
+            let opts = std.compress.deflate.Options { max_out: data.len() }
+            let raw = std.compress.deflate.inflate(std.compress.deflate.deflate_level(data, level), opts) ?? [1]
+            let z = std.compress.deflate.inflate_zlib(std.compress.deflate.deflate_zlib_level(data, level), opts) ?? [1]
+            let g = std.compress.gzip.decompress(std.compress.gzip.compress_level(data, level), data.len()) ?? [1]
+            let d = std.compress.deflate.inflate(std.compress.deflate.deflate(data), opts) ?? [1]
+            .Some(same_bytes(raw, data) && same_bytes(z, data) && same_bytes(g, data) && same_bytes(d, data)
+                && std.compress.deflate.adler32(data) == ref_adler32(data))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "zstd round trips whole and through chunked streaming" {
+    provide { Engine } {
+        let result = check(seed: 72, trials: 300) { mut tc =>
+            let data = draw_corpus(mut tc)?
+            let whole = std.compress.zstd.decompress(std.compress.zstd.compress(data), data.len()) ?? [1]
+            // Stream the input through the encoder in random chunks.
+            let e = std.compress.zstd.Encoder.new()
+            let framed: Vec<u8> = []
+            let at = 0u64
+            while at < data.len() {
+                let n = std.num.min(tc.unsigned(1, 70000)?, data.len() - at)
+                e.push(data.view_of()[at..at + n], mut framed)
+                if tc.integer(0, 4)? == 0 { e.flush(mut framed) }
+                at += n
+            }
+            let fin = try e.finish(mut framed)
+            if fin.is_err() { return .Some(false) }
+            let streamed = std.compress.zstd.decompress(framed, data.len()) ?? [1]
+            // Feed the frame to the decoder in random chunks too.
+            let d = std.compress.zstd.Decoder.new()
+            let got: Vec<u8> = []
+            let pos = 0u64
+            let ok = true
+            while pos < framed.len() {
+                let n = std.num.min(tc.unsigned(1, 5000)?, framed.len() - pos)
+                let r = try d.push(framed.view_of()[pos..pos + n], mut got)
+                if r.is_err() { ok = false; break }
+                pos += n
+            }
+            let done = try d.finish(mut got)
+            .Some(ok && done.is_ok() && same_bytes(whole, data) && same_bytes(streamed, data) && same_bytes(got, data))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "gzip streaming decoder matches one-shot decoding across chunk splits" {
+    provide { Engine } {
+        let result = check(seed: 73, trials: 300) { mut tc =>
+            let data = draw_corpus(mut tc)?
+            let gz = std.compress.gzip.compress_level(data, tc.unsigned(0, 9)?.to_u8())
+            let d = std.compress.gzip.Decoder.new()
+            let got: Vec<u8> = []
+            let pos = 0u64
+            let ok = true
+            while pos < gz.len() {
+                let n = std.num.min(tc.unsigned(1, 3000)?, gz.len() - pos)
+                let r = try d.push_bounded(gz.view_of()[pos..pos + n], std.u64.MAX, mut got)
+                if r.is_err() { ok = false; break }
+                pos += n
+            }
+            let done = try d.finish(mut got)
+            .Some(ok && done.is_ok() && same_bytes(got, data))
+        }
+        assert diagnostic(result) == ""
+    }
+}

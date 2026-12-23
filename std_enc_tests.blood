@@ -1,0 +1,198 @@
+namespace hegelglobin
+
+priv const B64_STD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+priv const B64_URL: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+priv const B32_STD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+priv const B32_HEX: str = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+
+priv fn draw_bytes(mut tc: Case) -> Option<Vec<u8>> needs { Engine } {
+    let n = tc.integer(0, 70)?
+    let out: Vec<u8> = []
+    for _ in 0..n.to_u64() { out.push(tc.unsigned(0, 255)?.to_u8()) }
+    .Some(out)
+}
+
+/// RFC 4648 encoding with `bits` bits per symbol (6 or 5), straight from the bit string.
+priv fn ref_encode(bs: [u8], table: str, bits: u64, pad: bool) -> str {
+    let out = ""
+    let acc = 0u64
+    let have = 0u64
+    for i in 0..bs.len {
+        acc = (acc << 8) | bs[i].to_u64()
+        have += 8
+        while have >= bits {
+            have -= bits
+            let d = (acc >> have) & ((1u64 << bits) - 1)
+            out.push(table[d..d + 1])
+        }
+    }
+    if have > 0 {
+        let d = (acc << (bits - have)) & ((1u64 << bits) - 1)
+        out.push(table[d..d + 1])
+    }
+    let group: u64 = if bits == 6 { 4 } else { 8 }
+    if pad { while out.len() % group != 0 { out.push("=") } }
+    out
+}
+
+priv fn b64_of(i: u64) -> std.enc.Base64 {
+    match i { 0 => .Standard, 1 => .StandardNoPad, 2 => .Url, _ => .UrlNoPad }
+}
+
+priv fn b32_of(i: u64) -> std.enc.Base32 {
+    match i { 0 => .Standard, 1 => .StandardNoPad, 2 => .Hex, _ => .HexNoPad }
+}
+
+/// `s` with one random edit: a substituted, deleted or inserted symbol.
+priv fn mutate(mut tc: Case, s: str, pool: str) -> Option<str> needs { Engine } {
+    let bs = std.bytes.of_str(s)
+    let kind = tc.integer(0, 3)?
+    if kind == 0 { return .Some(s.clone()) }
+    let at = tc.unsigned(0, bs.len())?
+    let j = tc.unsigned(0, pool.len() - 1)?
+    let c = pool.byte(j)
+    let out: Vec<u8> = []
+    for i in 0..bs.len() + 1 {
+        if i == at {
+            if kind == 1 && i < bs.len() { out.push(c); continue }
+            if kind == 2 && i < bs.len() { continue }
+            if kind == 3 { out.push(c) }
+        }
+        if i < bs.len() { out.push(bs[i]) }
+    }
+    .Some(std.text.from_utf8(out) ?? "")
+}
+
+test "base64 encodes like the RFC bit string and strict decoding accepts only canonical text" {
+    provide { Engine } {
+        let result = check(seed: 51, trials: 3000) { mut tc =>
+            let bs = draw_bytes(mut tc)?
+            let ai = tc.unsigned(0, 3)?
+            let alph = b64_of(ai)
+            let table = if ai < 2 { B64_STD } else { B64_URL }
+            let pad = ai % 2 == 0
+            let want = ref_encode(bs, table, 6, pad)
+            let enc = std.enc.base64_str(bs, alph)
+            let dec = std.enc.base64_decode_vec(std.bytes.of_str(enc), alph) ?? []
+            let m = mutate(mut tc, enc, "AQgw/+_-=9 \n")?
+            let strict = try std.enc.base64_decode_vec(std.bytes.of_str(m), alph)
+            let canon = match strict { .Ok(v) => ref_encode(v, table, 6, pad) == m, .Err(_) => true }
+            let lenient = try std.enc.base64_decode_vec_with(std.bytes.of_str(m), alph, .Lenient)
+            let agree = match strict { .Ok(v) => lenient is .Ok(w) && same_bytes(v, w), .Err(_) => true }
+            .Some(enc == want && std.enc.base64_encoded_len(bs.len(), alph) == want.len() && same_bytes(dec, bs) && canon && agree)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "base32 encodes like the RFC bit string and strict decoding accepts only canonical text" {
+    provide { Engine } {
+        let result = check(seed: 52, trials: 3000) { mut tc =>
+            let bs = draw_bytes(mut tc)?
+            let ai = tc.unsigned(0, 3)?
+            let alph = b32_of(ai)
+            let table = if ai < 2 { B32_STD } else { B32_HEX }
+            let pad = ai % 2 == 0
+            let want = ref_encode(bs, table, 5, pad)
+            let enc = std.enc.base32_str(bs, alph)
+            let dec = std.enc.base32_decode_vec(std.bytes.of_str(enc), alph) ?? []
+            let m = mutate(mut tc, enc, "AQ27V0a=8 ")?
+            let strict = try std.enc.base32_decode_vec(std.bytes.of_str(m), alph)
+            let canon = match strict { .Ok(v) => ref_encode(v, table, 5, pad) == std.text.ascii_upper_str(m), .Err(_) => true }
+            .Some(enc == want && std.enc.base32_encoded_len(bs.len(), alph) == want.len() && same_bytes(dec, bs) && canon)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "hex encodes each byte as two digits and decodes either case" {
+    provide { Engine } {
+        let result = check(seed: 53, trials: 3000) { mut tc =>
+            let bs = draw_bytes(mut tc)?
+            let want = ""
+            for i in 0..bs.len() { want.push(std.text.fmt_hex_u64(bs[i].to_u64(), 2)) }
+            let enc = std.enc.hex_str(bs)
+            let up = std.enc.hex_str_in(bs, .Upper)
+            let m = mutate(mut tc, if tc.boolean()? { enc.clone() } else { up.clone() }, "0aFfg:/ ")?
+            let r = try std.enc.hex_decode_vec(m)
+            let canon = match r { .Ok(v) => std.enc.hex_str(v) == std.text.ascii_lower_str(m), .Err(_) => true }
+            let all_hex = m.len() % 2 == 0
+            for i in 0..m.len() { all_hex = all_hex && std.text.is_ascii_hexdigit(m.byte(i)) }
+            .Some(enc == want && up == std.text.ascii_upper_str(want) && same_bytes(std.enc.hex_decode_vec(enc) ?? [], bs)
+                && same_bytes(std.enc.hex_decode_vec(up) ?? [], bs) && canon && r.is_ok() == all_hex
+                && same_bytes(std.text.from_hex(enc) ?? [], bs) && std.text.to_hex(bs) == want)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+priv fn kept(b: u8, set: u64) -> bool {
+    if std.text.is_ascii_alnum(b) || b == 45 || b == 46 || b == 95 { return true }
+    let extra = match set {
+        0 => "~",
+        1 => "~/:@!$&'()*+,;=",
+        2 => "~/?:@!$'()*,;",
+        _ => "*",
+    }
+    for i in 0..extra.len() { if extra.byte(i) == b { return true } }
+    false
+}
+
+priv fn pset(i: u64) -> std.enc.PercentSet {
+    match i { 0 => .Component, 1 => .Path, 2 => .Query, _ => .Form }
+}
+
+test "percent encoding escapes exactly the bytes outside each set and decodes back" {
+    provide { Engine } {
+        let result = check(seed: 54, trials: 3000) { mut tc =>
+            let s = tc.text(0, 30)?
+            let si = tc.unsigned(0, 3)?
+            let want = ""
+            for i in 0..s.len() {
+                let b = s.byte(i)
+                if si == 3 && b == 32 { want.push("+") }
+                else if b < 128 && kept(b, si) { std.text.push_byte(mut want, b) }
+                else { want.push("%"); want.push(std.text.fmt_hex_u64_upper(b.to_u64(), 2)) }
+            }
+            let got = ""
+            std.enc.push_percent(mut got, s, pset(si))
+            let back = if si == 3 { std.enc.percent_decode_form_bytes(std.bytes.of_str(got)) ?? [] } else { std.enc.percent_decode_bytes(std.bytes.of_str(got)) ?? [] }
+            .Some(std.text.ascii_upper_str(got) == std.text.ascii_upper_str(want) && same_bytes(back, std.bytes.of_str(s)))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "percent decoding accepts exactly well-formed escapes" {
+    provide { Engine } {
+        let result = check(seed: 55, trials: 3000) { mut tc =>
+            let s = draw_small(mut tc, 12)?
+            let n = tc.integer(0, 5)?
+            for _ in 0..n.to_u64() {
+                let pieces: [str; 8] = ["%41", "%e9", "%C3%A9", "%", "%4", "%g1", "+", "%2B"]
+                let at = std.text.floor_char_boundary(s, tc.unsigned(0, s.len())?)
+                s = s[0..at].concat(pieces[tc.unsigned(0, 7)?]).concat(s[at..s.len()])
+            }
+            let want: Vec<u8> = []
+            let ok = true
+            let i = 0u64
+            while i < s.len() {
+                let b = s.byte(i)
+                if b == 37 {
+                    if i + 2 < s.len() && std.text.is_ascii_hexdigit(s.byte(i + 1)) && std.text.is_ascii_hexdigit(s.byte(i + 2)) {
+                        want.push((digit_of(s.byte(i + 1)) * 16 + digit_of(s.byte(i + 2))).to_u8())
+                        i += 3
+                        continue
+                    }
+                    ok = false
+                    break
+                }
+                want.push(b)
+                i += 1
+            }
+            let got = try std.enc.percent_decode_bytes(std.bytes.of_str(s))
+            .Some(match got { .Ok(v) => ok && same_bytes(v, want), .Err(_) => !ok })
+        }
+        assert diagnostic(result) == ""
+    }
+}

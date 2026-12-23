@@ -1,0 +1,390 @@
+namespace hegelglobin
+
+// An independent RFC 8259 recogniser, written from the grammar in the RFC.
+
+priv fn j_ws(s: str, mut at: u64) {
+    while at < s.len() {
+        let b = s.byte(at)
+        if b == 32 || b == 9 || b == 10 || b == 13 { at += 1 } else { return }
+    }
+}
+
+priv fn j_lit(s: str, mut at: u64, word: str) -> bool {
+    if !at_matches(s, at, word) { return false }
+    at += word.len()
+    true
+}
+
+priv fn is_digit(s: str, at: u64) -> bool { at < s.len() && s.byte(at) >= 48 && s.byte(at) <= 57 }
+
+priv fn j_number(s: str, mut at: u64) -> bool {
+    if at < s.len() && s.byte(at) == 45 { at += 1 }
+    if !is_digit(s, at) { return false }
+    if s.byte(at) == 48 { at += 1 } else { while is_digit(s, at) { at += 1 } }
+    if at < s.len() && s.byte(at) == 46 {
+        at += 1
+        if !is_digit(s, at) { return false }
+        while is_digit(s, at) { at += 1 }
+    }
+    if at < s.len() && (s.byte(at) == 101 || s.byte(at) == 69) {
+        at += 1
+        if at < s.len() && (s.byte(at) == 43 || s.byte(at) == 45) { at += 1 }
+        if !is_digit(s, at) { return false }
+        while is_digit(s, at) { at += 1 }
+    }
+    true
+}
+
+priv fn j_string(s: str, mut at: u64) -> bool {
+    if at >= s.len() || s.byte(at) != 34 { return false }
+    at += 1
+    while at < s.len() {
+        let b = s.byte(at)
+        if b == 34 { at += 1; return true }
+        if b < 32 { return false }
+        if b == 92 {
+            at += 1
+            if at >= s.len() { return false }
+            let e = s.byte(at)
+            if e == 117 {
+                for k in 1..5 {
+                    if at + k >= s.len() || !std.text.is_ascii_hexdigit(s.byte(at + k)) { return false }
+                }
+                at += 5
+            } else if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
+                at += 1
+            } else { return false }
+        } else { at += 1 }
+    }
+    false
+}
+
+priv fn j_value(s: str, mut at: u64, depth: u64) -> bool {
+    j_ws(s, mut at)
+    if at >= s.len() || depth > 64 { return false }
+    let b = s.byte(at)
+    let ok = if b == 34 { j_string(s, mut at) }
+        else if b == 116 { j_lit(s, mut at, "true") }
+        else if b == 102 { j_lit(s, mut at, "false") }
+        else if b == 110 { j_lit(s, mut at, "null") }
+        else if b == 91 {
+            at += 1
+            j_ws(s, mut at)
+            if at < s.len() && s.byte(at) == 93 { at += 1; true } else {
+                let good = true
+                loop {
+                    if !j_value(s, mut at, depth + 1) { good = false; break }
+                    j_ws(s, mut at)
+                    if at < s.len() && s.byte(at) == 44 { at += 1; continue }
+                    if at < s.len() && s.byte(at) == 93 { at += 1; break }
+                    good = false
+                    break
+                }
+                good
+            }
+        }
+        else if b == 123 {
+            at += 1
+            j_ws(s, mut at)
+            if at < s.len() && s.byte(at) == 125 { at += 1; true } else {
+                let good = true
+                loop {
+                    j_ws(s, mut at)
+                    if !j_string(s, mut at) { good = false; break }
+                    j_ws(s, mut at)
+                    if at >= s.len() || s.byte(at) != 58 { good = false; break }
+                    at += 1
+                    if !j_value(s, mut at, depth + 1) { good = false; break }
+                    j_ws(s, mut at)
+                    if at < s.len() && s.byte(at) == 44 { at += 1; continue }
+                    if at < s.len() && s.byte(at) == 125 { at += 1; break }
+                    good = false
+                    break
+                }
+                good
+            }
+        }
+        else { j_number(s, mut at) }
+    if !ok { return false }
+    j_ws(s, mut at)
+    true
+}
+
+priv fn j_document(s: str) -> bool {
+    let at = 0u64
+    j_value(s, mut at, 0) && at == s.len()
+}
+
+// A generator of JSON-ish text: mostly valid, with near-miss pieces mixed in.
+
+priv const WS: [str; 7] = ["", "", " ", "\n", "\t\r ", "\u{c}", "\u{a0}"]
+priv const SCALARS: [str; 26] = [
+    "null", "true", "false", "0", "-0", "12", "-7.25", "1e3", "2E-2", "0.5e+10", "123456789012345678901",
+    "nul", "True", "01", "-", "1.", ".5", "1e", "+1", "--1", "0x10", "1e+", "Infinity", "NaN", "-01.0", "1.e3",
+]
+priv const STR_PIECES: [str; 22] = [
+    "a", "é", "𝄞", " ", "\\n", "\\\"", "\\\\", "\\/", "\\u00e9", "\\u00E9", "\\ud83d\\ude00", "\\ud800", "\\udc00x",
+    "\u{7f}", "\u{2028}", "\\x", "\\u12", "\\u12g4", "\t", "\u{1}", "\\", "\\U0041",
+]
+
+priv fn gen_ws(mut tc: Case, mut out: str) -> Option<bool> needs { Engine } {
+    out.push(WS[tc.unsigned(0, 6)?])
+    .Some(true)
+}
+
+priv fn gen_string(mut tc: Case, mut out: str) -> Option<bool> needs { Engine } {
+    out.push("\"")
+    let n = tc.integer(0, 6)?
+    for _ in 0..n.to_u64() { out.push(STR_PIECES[tc.unsigned(0, 21)?]) }
+    if tc.integer(0, 30)? > 0 { out.push("\"") }
+    .Some(true)
+}
+
+priv fn gen_value(mut tc: Case, mut out: str, depth: u64) -> Option<bool> needs { Engine } {
+    gen_ws(mut tc, mut out)?
+    let top: i64 = if depth >= 4 { 2 } else { 4 }
+    let kind = tc.integer(0, top)?
+    if kind == 0 || kind == 1 {
+        out.push(SCALARS[tc.unsigned(0, 25)?])
+    } else if kind == 2 {
+        gen_string(mut tc, mut out)?
+    } else if kind == 3 {
+        out.push("[")
+        let n = tc.integer(0, 4)?
+        for i in 0..n.to_u64() {
+            if i > 0 && tc.integer(0, 30)? > 0 { out.push(",") }
+            gen_value(mut tc, mut out, depth + 1)?
+        }
+        if n > 0 && tc.integer(0, 30)? == 0 { out.push(",") }
+        gen_ws(mut tc, mut out)?
+        if tc.integer(0, 30)? > 0 { out.push("]") }
+    } else {
+        out.push("{")
+        let n = tc.integer(0, 4)?
+        for i in 0..n.to_u64() {
+            if i > 0 && tc.integer(0, 30)? > 0 { out.push(",") }
+            gen_ws(mut tc, mut out)?
+            if tc.integer(0, 30)? > 0 { gen_string(mut tc, mut out)? } else { out.push(SCALARS[tc.unsigned(0, 25)?]) }
+            gen_ws(mut tc, mut out)?
+            if tc.integer(0, 30)? > 0 { out.push(":") }
+            gen_value(mut tc, mut out, depth + 1)?
+        }
+        if n > 0 && tc.integer(0, 30)? == 0 { out.push(",") }
+        gen_ws(mut tc, mut out)?
+        if tc.integer(0, 30)? > 0 { out.push("}") }
+    }
+    gen_ws(mut tc, mut out)?
+    .Some(true)
+}
+
+priv fn value_ok(s: str) -> bool { (try std.json.Value.parse(s)).is_ok() }
+priv fn typed_ok(s: str) -> bool { (try std.json.decode<std.json.Value>(s)).is_ok() }
+priv fn doc_ok(s: str) -> bool { (try std.json.Doc.parse(s)).is_ok() }
+
+test "every strict JSON parser accepts exactly the RFC 8259 documents" {
+    provide { Engine } {
+        let result = check(seed: 41, trials: 4000) { mut tc =>
+            let s = ""
+            gen_value(mut tc, mut s, 0)?
+            if tc.integer(0, 20)? == 0 { s.push(SCALARS[tc.unsigned(0, 25)?]) }
+            let want = j_document(s)
+            .Some(value_ok(s) == want && typed_ok(s) == want && doc_ok(s) == want)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "re-encoding parsed JSON is a fixed point and reparses" {
+    provide { Engine } {
+        let result = check(seed: 42, trials: 3000) { mut tc =>
+            let s = ""
+            gen_value(mut tc, mut s, 0)?
+            let v = try std.json.Value.parse(s)
+            let .Ok(v) = v else { return .None }
+            let e1 = v.encode()
+            let again = std.json.Value.parse(e1) ?? std.json.Value.Null
+            let e2 = again.encode()
+            let d = try std.json.Doc.parse(s)
+            let .Ok(d) = d else { return .Some(false) }
+            .Some(j_document(e1) && e1 == e2 && j_document(d.encode()))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+/// `s` as a JSON string literal, escaping each scalar in one of several legal ways.
+priv fn escape_randomly(mut tc: Case, s: str) -> Option<str> needs { Engine } {
+    let out = "\""
+    for c: u32 in s.chars() {
+        let how = tc.integer(0, 3)?
+        if c == 34 { out.push(if how < 2 { "\\\"" } else { "\\u0022" }); continue }
+        if c == 92 { out.push(if how < 2 { "\\\\" } else { "\\u005C" }); continue }
+        if c == 47 && how == 0 { out.push("\\/"); continue }
+        if c == 10 && how < 2 { out.push("\\n"); continue }
+        if c == 9 && how < 2 { out.push("\\t"); continue }
+        if c == 8 && how < 2 { out.push("\\b"); continue }
+        if c == 12 && how < 2 { out.push("\\f"); continue }
+        if c == 13 && how < 2 { out.push("\\r"); continue }
+        if c >= 32 && how < 3 { std.text.push_scalar(mut out, c); continue }
+        let upper = tc.boolean()?
+        if c >= 0x10000 {
+            let v = c - 0x10000
+            out.push("\\u")
+            out.push(if upper { std.text.fmt_hex_u64_upper((0xd800 + (v >> 10)).to_u64(), 4) } else { std.text.fmt_hex_u64((0xd800 + (v >> 10)).to_u64(), 4) })
+            out.push("\\u")
+            out.push(if upper { std.text.fmt_hex_u64_upper((0xdc00 + (v & 0x3ff)).to_u64(), 4) } else { std.text.fmt_hex_u64((0xdc00 + (v & 0x3ff)).to_u64(), 4) })
+        } else {
+            out.push("\\u")
+            out.push(if upper { std.text.fmt_hex_u64_upper(c.to_u64(), 4) } else { std.text.fmt_hex_u64(c.to_u64(), 4) })
+        }
+    }
+    out.push("\"")
+    .Some(out)
+}
+
+test "JSON strings decode every legal escape and round trip through encode" {
+    provide { Engine } {
+        let result = check(seed: 43, trials: 3000) { mut tc =>
+            let s = tc.text(0, 30)?
+            let lit = escape_randomly(mut tc, s)?
+            let typed = std.json.decode<str>(lit) ?? "\u{fffd}decode failed"
+            let cur = std.json.Cursor.new(std.bytes.of_str(lit)).as_str() ?? "\u{fffd}cursor failed"
+            let enc = std.json.encode(s)
+            let raw_control = false
+            for i in 0..enc.len() { if enc.byte(i) < 32 { raw_control = true } }
+            .Some(typed == s && cur == s && !raw_control && (std.json.decode<str>(enc) ?? "\u{fffd}") == s)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+priv fn json_int_ok(s: str, signed: bool) -> str {
+    // RFC 8259 integer grammar with surrounding whitespace, then the type's range.
+    let a = 0u64
+    while a < s.len() && (s.byte(a) == 32 || s.byte(a) == 9 || s.byte(a) == 10 || s.byte(a) == 13) { a += 1 }
+    let b = s.len()
+    while b > a && (s.byte(b - 1) == 32 || s.byte(b - 1) == 9 || s.byte(b - 1) == 10 || s.byte(b - 1) == 13) { b -= 1 }
+    let t = s[a..b]
+    let i = 0u64
+    let neg = t.len() > 0 && t.byte(0) == 45
+    if neg { i = 1 }
+    if i >= t.len() { return "bad" }
+    for k in i..t.len() { if t.byte(k) < 48 || t.byte(k) > 57 { return "bad" } }
+    if t.byte(i) == 48 && t.len() > i + 1 { return "bad" }
+    let r = ref_parse(t, 10, signed)
+    if r.starts_with("ok:") { r } else if r == "ovf" || neg { "range" } else { "bad" }
+}
+
+test "typed JSON integers follow the RFC grammar and the type's range" {
+    provide { Engine } {
+        let result = check(seed: 44, trials: 3000) { mut tc =>
+            let s = draw_numeral(mut tc, 10)?
+            let wi = json_int_ok(s, true)
+            let wu = json_int_ok(s, false)
+            let gi = try std.json.decode<i64>(s)
+            let gu = try std.json.decode<u64>(s)
+            let oki = match gi { .Ok(v) => wi == "ok:${v}", .Err(_) => !wi.starts_with("ok:") }
+            let oku = match gu { .Ok(v) => wu == "ok:${v}", .Err(_) => !wu.starts_with("ok:") }
+            .Some(oki && oku)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "JSON numbers round trip f64 bits and i64 values" {
+    provide { Engine } {
+        let result = check(seed: 45, trials: 3000) { mut tc =>
+            let bits = draw_f64_bits(mut tc)?
+            let x = std.f64.from_bits(bits)
+            let n = tc.integer(std.i64.MIN, std.i64.MAX)?
+            let u = tc.unsigned(0, std.u64.MAX)?
+            let back = std.json.decode<f64>(std.json.encode(x)) ?? std.f64.from_bits(0x7ff8_0000_0000_0001)
+            .Some(back.to_bits() == bits
+                && (std.json.decode<i64>(std.json.encode(n)) ?? 0) == n && (try std.json.decode<i64>(std.json.encode(n))).is_ok()
+                && (std.json.decode<u64>(std.json.encode(u)) ?? 0) == u && (try std.json.decode<u64>(std.json.encode(u))).is_ok())
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+@derive(std.Json, std.Eq)
+priv struct Record {
+    name: str,
+    count: i64,
+    ratio: f64,
+    on: bool,
+    tags: Vec<str>,
+    extra: Option<u64>,
+}
+
+test "derived JSON round trips records, also through pretty printing" {
+    provide { Engine } {
+        let result = check(seed: 46, trials: 2000) { mut tc =>
+            let tags: Vec<str> = []
+            let k = tc.integer(0, 4)?
+            for _ in 0..k.to_u64() { tags.push(tc.text(0, 8)?) }
+            let extra: Option<u64> = if tc.boolean()? { .Some(tc.unsigned(0, std.u64.MAX)?) } else { .None }
+            let r = Record {
+                name: tc.text(0, 20)?,
+                count: tc.integer(std.i64.MIN, std.i64.MAX)?,
+                ratio: tc.float(-1e300, 1e300)?,
+                on: tc.boolean()?,
+                tags,
+                extra,
+            }
+            let text = std.json.encode(r)
+            let back = try std.json.decode<Record>(text)
+            let pretty = std.json.format_pretty(text) ?? ""
+            let back2 = try std.json.decode<Record>(pretty)
+            .Some((back is .Ok(b) && b == r) && (back2 is .Ok(b2) && b2 == r))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+/// Every JSON float reader and `parse_f64` on `text`, which must all give `want_bits`.
+priv fn json_floats_agree(text: str, want_bits: u64) -> bool {
+    let nan = std.f64.from_bits(0x7ff8_0000_0000_0001)
+    let bytes = std.bytes.of_str(text)
+    let typed = std.json.decode<f64>(text) ?? nan
+    let cursor = std.json.Cursor.new(bytes).as_f64() ?? nan
+    let p = std.json.Pull.new(bytes)
+    let pulled = p.read_f64() ?? nan
+    let value = (std.json.Value.parse(text) ?? std.json.Value.Null).as_f64() ?? nan
+    let plain = std.num.parse_f64(text) ?? nan
+    typed.to_bits() == want_bits && cursor.to_bits() == want_bits && pulled.to_bits() == want_bits
+        && value.to_bits() == want_bits && plain.to_bits() == want_bits
+}
+
+test "JSON float readers round near-midpoints with 17 to 19 digits correctly" {
+    provide { Engine } {
+        let result = check(seed: 47, trials: 3000) { mut tc =>
+            let bits = draw_f64_bits(mut tc)? & 0x7fff_ffff_ffff_ffff
+            if bits >= 0x7fef_ffff_ffff_ffff { return .None }
+            let be = bits >> 52
+            let frac = bits & 0x000f_ffff_ffff_ffff
+            let mid = if be == 0 { exact(2 * frac + 1, -1075) } else { exact(2 * (frac | 0x0010_0000_0000_0000) + 1, be.to_i64() - 1076) }
+            let n = tc.unsigned(17, 19)?
+            let d = mid.digits.clone()
+            let e: i64 = 0 - mid.frac.to_i64()
+            let below_bits = bits
+            if d.len() > n {
+                let dropped_zero = true
+                for i in n..d.len() { if d.byte(i) != 48 { dropped_zero = false } }
+                e += (d.len() - n).to_i64()
+                d = d[0..n].clone()
+                if dropped_zero { below_bits = if bits % 2 == 0 { bits } else { bits + 1 } }
+            } else {
+                below_bits = if bits % 2 == 0 { bits } else { bits + 1 }
+            }
+            let up = inc(d)
+            let neg = tc.boolean()?
+            let sign = if neg { "-" } else { "" }
+            let sb: u64 = if neg { 1u64 << 63 } else { 0 }
+            let t1 = "${sign}${d}e${e}"
+            let t2 = "${sign}${up}e${e}"
+            .Some(json_floats_agree(t1, below_bits | sb) && json_floats_agree(t2, (bits + 1) | sb))
+        }
+        assert diagnostic(result) == ""
+    }
+}

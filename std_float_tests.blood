@@ -1,0 +1,289 @@
+namespace hegelglobin
+
+// An independent oracle: the exact decimal value of `mant * 2^exp`, from a base-1e9 bignum.
+
+priv struct Dec { digits: str, frac: u64 }
+
+priv fn mul_small(mut a: Vec<u64>, k: u64) {
+    let carry = 0u64
+    for i in 0..a.len() {
+        let v = a[i] * k + carry
+        a[i] = v % 1000000000
+        carry = v / 1000000000
+    }
+    while carry > 0 {
+        a.push(carry % 1000000000)
+        carry = carry / 1000000000
+    }
+}
+
+priv fn big_str(a: Vec<u64>) -> str {
+    let top = a.len()
+    while top > 1 && a[top - 1] == 0 { top -= 1 }
+    let s = ""
+    std.text.push_u64(mut s, a[top - 1])
+    let i = top - 1
+    while i > 0 {
+        i -= 1
+        std.text.push_u64_pad_start(mut s, a[i], 9, std.text.Char(48))
+    }
+    s
+}
+
+/// The exact value of `mant * 2^exp` as decimal digits with `frac` of them after the point.
+priv fn exact(mant: u64, exp: i64) -> Dec {
+    let a: Vec<u64> = []
+    a.push(mant % 1000000000)
+    a.push((mant / 1000000000) % 1000000000)
+    a.push(mant / 1000000000000000000)
+    if exp >= 0 {
+        for _ in 0..exp.to_u64() { mul_small(mut a, 2) }
+        return Dec { digits: big_str(a), frac: 0 }
+    }
+    let k = (0 - exp).to_u64()
+    for _ in 0..k { mul_small(mut a, 5) }
+    Dec { digits: big_str(a), frac: k }
+}
+
+priv fn zeros(n: u64) -> str {
+    let s = ""
+    for _ in 0..n { s.push("0") }
+    s
+}
+
+/// `d + 1` for a string of decimal digits.
+priv fn inc(d: str) -> str {
+    let bs = std.bytes.of_str(d)
+    let i = bs.len()
+    while i > 0 {
+        i -= 1
+        if bs[i] == 57 { bs[i] = 48 } else { bs[i] = bs[i] + 1; return std.text.from_utf8(bs) ?? "" }
+    }
+    "1".concat(std.text.from_utf8(bs) ?? "")
+}
+
+/// `d - 1` for a string of decimal digits greater than zero.
+priv fn dec(d: str) -> str {
+    let bs = std.bytes.of_str(d)
+    let i = bs.len()
+    while i > 0 {
+        i -= 1
+        if bs[i] == 48 { bs[i] = 57 } else { bs[i] = bs[i] - 1; return std.text.from_utf8(bs) ?? "" }
+    }
+    ""
+}
+
+priv fn strip_leading_zeros(d: str) -> str {
+    let i = 0u64
+    while i + 1 < d.len() && d.byte(i) == 48 { i += 1 }
+    d[i..d.len()].clone()
+}
+
+/// Whether to round up when dropping `dropped`, after keeping a last digit `last`.
+priv fn round_up(dropped: str, last: u8, ties_even: bool) -> bool {
+    if dropped.len() == 0 { return false }
+    let first = dropped.byte(0)
+    if !ties_even { return first >= 53 }
+    if first != 53 { return first > 53 }
+    for i in 1..dropped.len() { if dropped.byte(i) != 48 { return true } }
+    (last - 48) % 2 == 1
+}
+
+/// The magnitude of `d` with exactly `decimals` digits after the point.
+priv fn want_fixed(d: Dec, decimals: u64, ties_even: bool) -> str {
+    let digits = d.digits.clone()
+    while digits.len() <= d.frac { digits = "0".concat(digits) }
+    let kept = ""
+    if decimals >= d.frac {
+        kept = digits.concat(zeros(decimals - d.frac))
+    } else {
+        let cut = digits.len() - (d.frac - decimals)
+        kept = digits[0..cut].clone()
+        let last = if cut > 0 { kept.byte(cut - 1) } else { 48u8 }
+        if round_up(digits[cut..digits.len()], last, ties_even) { kept = inc(kept) }
+    }
+    while kept.len() <= decimals { kept = "0".concat(kept) }
+    let int = strip_leading_zeros(kept[0..kept.len() - decimals])
+    if decimals == 0 { return int }
+    "${int}.${kept[kept.len() - decimals..kept.len()]}"
+}
+
+/// The magnitude of `d` as `d.ddde±XX` with `decimals` digits after the point, half away from zero.
+priv fn want_sci(d: Dec, decimals: u64) -> str {
+    let digits = strip_leading_zeros(d.digits)
+    let p = decimals + 1
+    if digits == "0" {
+        let z = if decimals > 0 { "0.${zeros(decimals)}" } else { "0" }
+        return "${z}e+00"
+    }
+    let e: i64 = digits.len().to_i64() - 1 - d.frac.to_i64()
+    let kept = ""
+    if digits.len() <= p {
+        kept = digits.concat(zeros(p - digits.len()))
+    } else {
+        kept = digits[0..p].clone()
+        if round_up(digits[p..digits.len()], kept.byte(p - 1), false) { kept = inc(kept) }
+        if kept.len() > p {
+            kept = kept[0..p].clone()
+            e += 1
+        }
+    }
+    let s = kept[0..1].clone()
+    if decimals > 0 { s.push(".${kept[1..p]}") }
+    s.push(if e < 0 { "e-" } else { "e+" })
+    let ae = if e < 0 { (0 - e).to_u64() } else { e.to_u64() }
+    std.text.push_u64_pad_start(mut s, ae, 2, std.text.Char(48))
+    s
+}
+
+/// Significand and exponent of a finite f64, with `x = mant * 2^exp`.
+priv fn parts64(bits: u64) -> Dec {
+    let b = bits & 0x7fff_ffff_ffff_ffff
+    let be = b >> 52
+    let frac = b & 0x000f_ffff_ffff_ffff
+    if be == 0 { exact(frac, -1074) } else { exact(frac | 0x0010_0000_0000_0000, be.to_i64() - 1075) }
+}
+
+/// A finite f64 bit pattern: either any bits, or a value with a small exponent.
+priv fn draw_f64_bits(mut tc: Case) -> Option<u64> needs { Engine } {
+    let bits = if tc.boolean()? {
+        tc.unsigned(0, std.u64.MAX)?
+    } else {
+        let e = tc.unsigned(1000, 1100)?
+        (tc.unsigned(0, 1)? << 63) | (e << 52) | tc.unsigned(0, 0x000f_ffff_ffff_ffff)?
+    }
+    if (bits & 0x7ff0_0000_0000_0000) == 0x7ff0_0000_0000_0000 { return .None }
+    .Some(bits)
+}
+
+priv fn sign_of(bits: u64) -> str { if (bits >> 63) == 1 { "-" } else { "" } }
+
+test "fixed formatting matches the exact decimal value" {
+    provide { Engine } {
+        let result = check(seed: 11, trials: 1500) { mut tc =>
+            let bits = draw_f64_bits(mut tc)?
+            let decimals = tc.unsigned(0, 18)?
+            let x = std.f64.from_bits(bits)
+            let d = parts64(bits)
+            let away = std.text.fmt_f64_fixed(x, decimals)
+            let even = std.text.fmt_f64_fixed_ties_even(x, decimals)
+            .Some(away == sign_of(bits).concat(want_fixed(d, decimals, false))
+                && even == sign_of(bits).concat(want_fixed(d, decimals, true)))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "scientific formatting matches the exact decimal value" {
+    provide { Engine } {
+        let result = check(seed: 12, trials: 1500) { mut tc =>
+            let bits = draw_f64_bits(mut tc)?
+            let decimals = tc.unsigned(0, 18)?
+            let got = std.text.fmt_f64_sci(std.f64.from_bits(bits), decimals)
+            .Some(got == sign_of(bits).concat(want_sci(parts64(bits), decimals)))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "f32 fixed and scientific formatting match the exact decimal value" {
+    provide { Engine } {
+        let result = check(seed: 13, trials: 1500) { mut tc =>
+            let bits = tc.unsigned(0, 0xffff_ffff)?
+            if (bits & 0x7f80_0000) == 0x7f80_0000 { return .None }
+            let decimals = tc.unsigned(0, 18)?
+            let x = std.f32.from_bits(bits.to_u32())
+            let b = bits & 0x7fff_ffff
+            let d = if (b >> 23) == 0 { exact(b, -149) } else { exact((b & 0x7f_ffff) | 0x80_0000, (b >> 23).to_i64() - 150) }
+            let s = if (bits >> 31) == 1 { "-" } else { "" }
+            .Some(std.text.fmt_f32_fixed(x, decimals) == s.concat(want_fixed(d, decimals, false))
+                && std.text.fmt_f32_fixed_ties_even(x, decimals) == s.concat(want_fixed(d, decimals, true))
+                && std.text.fmt_f32_sci(x, decimals) == s.concat(want_sci(d, decimals)))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+priv fn f64_or(s: str, fallback: f64) -> f64 { std.num.parse_f64(s) ?? fallback }
+priv fn f32_or(s: str, fallback: f32) -> f32 { std.num.parse_f32(s) ?? fallback }
+
+test "shortest f64 text parses back to the same bits" {
+    provide { Engine } {
+        let result = check(seed: 14, trials: 3000) { mut tc =>
+            let bits = draw_f64_bits(mut tc)?
+            let x = std.f64.from_bits(bits)
+            let s = ""
+            std.text.push_f64_shortest(mut s, x)
+            let c = ""
+            std.text.push_f64_shortest_compact(mut c, x)
+            let nan = std.f64.from_bits(0x7ff8_0000_0000_0001)
+            .Some(f64_or(s, nan).to_bits() == bits && f64_or(c, nan).to_bits() == bits)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "shortest f32 text parses back to the same bits" {
+    provide { Engine } {
+        let result = check(seed: 15, trials: 3000) { mut tc =>
+            let bits = tc.unsigned(0, 0xffff_ffff)?.to_u32()
+            if (bits & 0x7f80_0000u32) == 0x7f80_0000u32 { return .None }
+            let s = ""
+            std.text.push_f32_shortest(mut s, std.f32.from_bits(bits))
+            .Some(f32_or(s, std.f32.from_bits(0x7fc0_0001u32)).to_bits() == bits)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+/// Decimal text for `d`, with the point placed or as an exponent.
+priv fn spell(d: Dec, sci: bool) -> str {
+    if sci { return "${d.digits}e-${d.frac}" }
+    if d.frac == 0 { return d.digits.clone() }
+    let digits = d.digits.clone()
+    while digits.len() <= d.frac { digits = "0".concat(digits) }
+    let cut = digits.len() - d.frac
+    "${digits[0..cut]}.${digits[cut..digits.len()]}"
+}
+
+/// The decimal just below `d` (d > 0) and just above it, both far closer than an ulp.
+priv fn below(d: Dec) -> Dec { Dec { digits: dec(d.digits).concat("99999999"), frac: d.frac + 8 } }
+priv fn above(d: Dec) -> Dec { Dec { digits: d.digits.concat("00000001"), frac: d.frac + 8 } }
+
+test "parse_f64 rounds exact midpoints to even and near-midpoints to the nearer float" {
+    provide { Engine } {
+        let result = check(seed: 16, trials: 1500) { mut tc =>
+            let bits = draw_f64_bits(mut tc)? & 0x7fff_ffff_ffff_ffff
+            if bits >= 0x7fef_ffff_ffff_ffff { return .None }
+            let b = bits
+            let be = b >> 52
+            let frac = b & 0x000f_ffff_ffff_ffff
+            let mid = if be == 0 { exact(2 * frac + 1, -1075) } else { exact(2 * (frac | 0x0010_0000_0000_0000) + 1, be.to_i64() - 1076) }
+            let even = if bits % 2 == 0 { bits } else { bits + 1 }
+            let sci = tc.boolean()?
+            let nan = std.f64.from_bits(0x7ff8_0000_0000_0001)
+            .Some(f64_or(spell(mid, sci), nan).to_bits() == even
+                && f64_or(spell(below(mid), sci), nan).to_bits() == bits
+                && f64_or(spell(above(mid), sci), nan).to_bits() == bits + 1)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "parse_f32 rounds exact midpoints to even and near-midpoints to the nearer float" {
+    provide { Engine } {
+        let result = check(seed: 17, trials: 1500) { mut tc =>
+            let bits = tc.unsigned(0, 0x7f7f_fffe)?
+            let be = bits >> 23
+            let frac = bits & 0x7f_ffff
+            let mid = if be == 0 { exact(2 * frac + 1, -150) } else { exact(2 * (frac | 0x80_0000) + 1, be.to_i64() - 151) }
+            let even = if bits % 2 == 0 { bits } else { bits + 1 }
+            let sci = tc.boolean()?
+            let nan = std.f32.from_bits(0x7fc0_0001u32)
+            .Some(f32_or(spell(mid, sci), nan).to_bits().to_u64() == even
+                && f32_or(spell(below(mid), sci), nan).to_bits().to_u64() == bits
+                && f32_or(spell(above(mid), sci), nan).to_bits().to_u64() == bits + 1)
+        }
+        assert diagnostic(result) == ""
+    }
+}

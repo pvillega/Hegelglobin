@@ -1,0 +1,284 @@
+namespace hegelglobin
+
+// Each collection runs a random sequence of operations beside a plain Vec model.
+
+priv fn model_index(keys: Vec<i64>, k: i64) -> u64 {
+    for i in 0..keys.len() { if keys[i] == k { return i } }
+    std.u64.MAX
+}
+
+priv fn draw_key_space(mut tc: Case) -> Option<i64> needs { Engine } {
+    .Some(if tc.boolean()? { tc.integer(1, 12)? } else { tc.integer(1, 2000)? })
+}
+
+test "Map matches an insertion-ordered model" {
+    provide { Engine } {
+        let result = check(seed: 31, trials: 600) { mut tc =>
+            let space = draw_key_space(mut tc)?
+            let ops = tc.integer(0, 300)?
+            let m: Map<i64, i64> = Map.new()
+            let keys: Vec<i64> = []
+            let vals: Vec<i64> = []
+            let plain_removed = false
+            let ok = true
+            for step in 0..ops.to_u64() {
+                let op = tc.integer(0, 9)?
+                let k = tc.integer(0, space)?
+                let at = model_index(keys, k)
+                let v = step.to_i64()
+                if op < 6 {
+                    m.insert(k, v)
+                    if at == std.u64.MAX { keys.push(k); vals.push(v) } else { vals[at] = v }
+                } else if op < 8 {
+                    let got = m.shift_remove(k)
+                    if at == std.u64.MAX { ok = ok && got.is_none() } else {
+                        ok = ok && got == .Some(vals[at])
+                        let _ = keys.remove(at) ?? 0
+                        let _ = vals.remove(at) ?? 0
+                    }
+                } else if op == 8 {
+                    let got = m.remove(k)
+                    plain_removed = true
+                    if at == std.u64.MAX { ok = ok && got.is_none() } else {
+                        ok = ok && got == .Some(vals[at])
+                        let _ = keys.remove(at) ?? 0
+                        let _ = vals.remove(at) ?? 0
+                    }
+                } else {
+                    let want: Option<i64> = if at == std.u64.MAX { .None } else { .Some(vals[at]) }
+                    ok = ok && m.lookup(k) == want && m.contains(k) == (at != std.u64.MAX)
+                }
+                ok = ok && m.len() == keys.len()
+            }
+            for i in 0..keys.len() { ok = ok && m.lookup(keys[i]) == .Some(vals[i]) }
+            if !plain_removed {
+                let kv = m.keys_view()
+                ok = ok && kv.len == keys.len()
+                for i in 0..keys.len() { ok = ok && kv[i] == keys[i] }
+            }
+            .Some(ok)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+priv fn skey(k: i64, long: bool) -> str {
+    if long { "key-number-${k}-with-a-long-tail" } else { "k${k}" }
+}
+
+test "Map and Set with string keys match a model" {
+    provide { Engine } {
+        let result = check(seed: 32, trials: 400) { mut tc =>
+            let space = draw_key_space(mut tc)?
+            let long = tc.boolean()?
+            let ops = tc.integer(0, 200)?
+            let m: Map<str, i64> = Map.new()
+            let set: Set<str> = Set.new()
+            let keys: Vec<i64> = []
+            let vals: Vec<i64> = []
+            let ok = true
+            for step in 0..ops.to_u64() {
+                let k = tc.integer(0, space)?
+                let at = model_index(keys, k)
+                if tc.integer(0, 2)? < 2 {
+                    m.insert(skey(k, long), step.to_i64())
+                    let fresh = set.insert(skey(k, long))
+                    ok = ok && fresh == (at == std.u64.MAX)
+                    if at == std.u64.MAX { keys.push(k); vals.push(step.to_i64()) } else { vals[at] = step.to_i64() }
+                } else {
+                    let got = m.remove(skey(k, long))
+                    let was = set.remove(skey(k, long))
+                    ok = ok && was == (at != std.u64.MAX)
+                    if at != std.u64.MAX {
+                        ok = ok && got == .Some(vals[at])
+                        let _ = keys.remove(at) ?? 0
+                        let _ = vals.remove(at) ?? 0
+                    } else { ok = ok && got.is_none() }
+                }
+                ok = ok && m.len() == keys.len() && set.len() == keys.len()
+            }
+            for i in 0..keys.len() { ok = ok && m.lookup(skey(keys[i], long)) == .Some(vals[i]) && set.contains(skey(keys[i], long)) }
+            .Some(ok)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "OrderedMap keeps insertion order through removals" {
+    provide { Engine } {
+        let result = check(seed: 33, trials: 600) { mut tc =>
+            let space = draw_key_space(mut tc)?
+            let ops = tc.integer(0, 300)?
+            let m: std.OrderedMap<i64, i64> = std.OrderedMap.new()
+            let keys: Vec<i64> = []
+            let vals: Vec<i64> = []
+            let ok = true
+            for step in 0..ops.to_u64() {
+                let k = tc.integer(0, space)?
+                let at = model_index(keys, k)
+                let v = step.to_i64()
+                let op = tc.integer(0, 2)?
+                if op == 0 {
+                    m.insert(k, v)
+                    if at == std.u64.MAX { keys.push(k); vals.push(v) } else { vals[at] = v }
+                } else if op == 1 {
+                    let old = m.replace(k, v)
+                    if at == std.u64.MAX { ok = ok && old.is_none(); keys.push(k); vals.push(v) } else { ok = ok && old == .Some(vals[at]); vals[at] = v }
+                } else {
+                    let got = m.remove(k)
+                    if at == std.u64.MAX { ok = ok && got.is_none() } else {
+                        ok = ok && got == .Some(vals[at])
+                        let _ = keys.remove(at) ?? 0
+                        let _ = vals.remove(at) ?? 0
+                    }
+                }
+            }
+            let ks = m.keys()
+            let vs = m.values()
+            ok = ok && ks.len() == keys.len() && vs.len() == vals.len() && m.len() == keys.len()
+            for i in 0..keys.len() {
+                ok = ok && ks[i] == keys[i] && vs[i] == vals[i] && m.get_cloned(keys[i]) == .Some(vals[i])
+                ok = ok && (m.key_at(i) ?? -1) == keys[i]
+            }
+            .Some(ok)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+priv fn sorted_copy(xs: Vec<i64>) -> Vec<i64> {
+    // Insertion sort: slow and obviously right.
+    let out: Vec<i64> = []
+    for x in xs {
+        let i = out.len()
+        out.push(x)
+        while i > 0 && out[i - 1] > x { out[i] = out[i - 1]; i -= 1 }
+        out[i] = x
+    }
+    out
+}
+
+test "BTreeMap and BTreeSet match a sorted model" {
+    provide { Engine } {
+        let result = check(seed: 34, trials: 500) { mut tc =>
+            let space = draw_key_space(mut tc)?
+            let ops = tc.integer(0, 400)?
+            let m: std.BTreeMap<i64, i64> = std.BTreeMap.new()
+            let set: std.BTreeSet<i64> = std.BTreeSet.new()
+            let keys: Vec<i64> = []
+            let vals: Vec<i64> = []
+            let ok = true
+            for step in 0..ops.to_u64() {
+                let k = tc.integer(0, space)?
+                let at = model_index(keys, k)
+                let v = step.to_i64()
+                if tc.integer(0, 2)? < 2 {
+                    let old = m.replace(k, v)
+                    let fresh = set.insert(k)
+                    ok = ok && fresh == (at == std.u64.MAX)
+                    if at == std.u64.MAX { ok = ok && old.is_none(); keys.push(k); vals.push(v) } else { ok = ok && old == .Some(vals[at]); vals[at] = v }
+                } else {
+                    let got = m.remove(k)
+                    let was = set.remove(k)
+                    ok = ok && was == (at != std.u64.MAX)
+                    if at == std.u64.MAX { ok = ok && got.is_none() } else {
+                        ok = ok && got == .Some(vals[at])
+                        let _ = keys.remove(at) ?? 0
+                        let _ = vals.remove(at) ?? 0
+                    }
+                }
+                ok = ok && m.len() == keys.len() && set.len() == keys.len()
+            }
+            let sorted = sorted_copy(keys)
+            let all = set.to_vec_cloned()
+            ok = ok && all.len() == sorted.len()
+            for i in 0..sorted.len() { ok = ok && all[i] == sorted[i] }
+            for i in 0..keys.len() { ok = ok && m.get_cloned(keys[i]) == .Some(vals[i]) && m.contains(keys[i]) }
+            let lo = tc.integer(-1, space + 1)?
+            let hi = tc.integer(-1, space + 1)?
+            let want: Vec<i64> = []
+            for x in sorted { if x >= lo && x < hi { want.push(x) } }
+            let got = set.range_cloned(.Included { value: lo }, .Excluded { value: hi })
+            ok = ok && got.len() == want.len()
+            for i in 0..want.len() { ok = ok && got[i] == want[i] }
+            if sorted.len() > 0 {
+                ok = ok && set.first_cloned() == .Some(sorted[0]) && set.last_cloned() == .Some(sorted[sorted.len() - 1])
+            }
+            .Some(ok)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "BinaryHeap pops in descending order and sorts ascending" {
+    provide { Engine } {
+        let result = check(seed: 35, trials: 600) { mut tc =>
+            let ops = tc.integer(0, 300)?
+            let space = draw_key_space(mut tc)?
+            let h: std.BinaryHeap<i64> = std.BinaryHeap.new()
+            let model: Vec<i64> = []
+            let ok = true
+            for _ in 0..ops.to_u64() {
+                if tc.integer(0, 2)? < 2 {
+                    let x = tc.integer(-space, space)?
+                    h.push(x)
+                    model.push(x)
+                } else {
+                    let s = sorted_copy(model)
+                    let got = h.pop()
+                    if s.len() == 0 { ok = ok && got.is_none() } else {
+                        let top = s[s.len() - 1]
+                        ok = ok && got == .Some(top)
+                        let _ = model.remove(model.index_of(top) ?? 0) ?? 0
+                    }
+                }
+                ok = ok && h.len() == model.len()
+            }
+            let all = h.into_sorted_vec()
+            let s = sorted_copy(model)
+            ok = ok && all.len() == s.len()
+            for i in 0..s.len() { ok = ok && all[i] == s[i] }
+            .Some(ok)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "Vec sorting is ordered, stable and a permutation across the 256-item plane switch" {
+    provide { Engine } {
+        let result = check(seed: 36, trials: 300) { mut tc =>
+            let n = tc.integer(0, 700)?
+            let space = draw_key_space(mut tc)?
+            let keys: Vec<i64> = []
+            for _ in 0..n.to_u64() { keys.push(tc.integer(-space, space)?) }
+            // Encode the original position so stability is visible.
+            let tagged: Vec<i64> = []
+            for i in 0..keys.len() { tagged.push((keys[i] + space) * 1000 + i.to_i64()) }
+            let want = sorted_copy(keys)
+            let a = keys.clone()
+            a.sort()
+            let b = keys.clone()
+            b.sort_unstable()
+            let t = tagged.clone()
+            t.sort_by { x, y => std.Ord.cmp(x / 1000, y / 1000) }
+            let ok = a.len() == want.len() && b.len() == want.len() && t.len() == want.len()
+            for i in 0..want.len() {
+                ok = ok && a[i] == want[i] && b[i] == want[i] && t[i] / 1000 - space == want[i]
+                if i > 0 && t[i] / 1000 == t[i - 1] / 1000 {
+                    ok = ok && t[i] > t[i - 1]
+                }
+            }
+            let probe = tc.integer(-space - 1, space + 1)?
+            let found = a.binary_search(probe) ?? std.u64.MAX
+            ok = ok && (if found == std.u64.MAX { !a.contains(probe) } else { a[found] == probe })
+            let d = a.clone()
+            d.dedup()
+            let want_d: Vec<i64> = []
+            for x in a { if want_d.len() == 0 || want_d[want_d.len() - 1] != x { want_d.push(x) } }
+            ok = ok && d.len() == want_d.len()
+            for i in 0..want_d.len() { ok = ok && d[i] == want_d[i] }
+            .Some(ok)
+        }
+        assert diagnostic(result) == ""
+    }
+}

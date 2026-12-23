@@ -1,0 +1,202 @@
+namespace hegelglobin
+
+/// A std.bigint.BigInt from limbs, most significant first, and the same number's limbs for the oracle.
+priv struct Drawn { x: std.bigint.BigInt, limbs: Vec<u64>, neg: bool }
+
+priv fn draw_big(mut tc: Case, max_limbs: i64) -> Option<Drawn> needs { Engine } {
+    let n = tc.integer(0, max_limbs)?
+    let x = std.bigint.BigInt.zero()
+    let limbs: Vec<u64> = []
+    for _ in 0..n.to_u64() {
+        let kind = tc.integer(0, 5)?
+        let limb = match kind {
+            0 => 0u64,
+            1 => std.u64.MAX,
+            2 => 1u64 << 63,
+            3 => 1u64,
+            _ => tc.unsigned(0, std.u64.MAX)?,
+        }
+        x = x.shl(64).add(std.bigint.BigInt.from_u64(limb))
+        limbs.push(limb)
+    }
+    let neg = tc.boolean()?
+    .Some(Drawn { x: if neg { x.neg() } else { x }, limbs, neg })
+}
+
+/// The i64 with the same 64 bits as `u`.
+priv fn as_i64(u: u64) -> i64 {
+    if u <= 9223372036854775807 { u.to_i64() } else { 0 - (std.u64.MAX - u).to_i64() - 1 }
+}
+
+priv fn add_small(mut a: Vec<u64>, k: u64) {
+    let carry = k
+    let i = 0u64
+    while carry > 0 {
+        if i == a.len() { a.push(0) }
+        let v = a[i] + carry % 1000000000
+        carry = carry / 1000000000 + v / 1000000000
+        a[i] = v % 1000000000
+        i += 1
+    }
+}
+
+/// Decimal text of `limbs` (most significant first) by base-1e9 arithmetic, sign included.
+priv fn oracle_decimal(d: Drawn) -> str {
+    let a: Vec<u64> = [0]
+    for limb in d.limbs {
+        mul_small(mut a, 4294967296)
+        mul_small(mut a, 4294967296)
+        add_small(mut a, limb)
+    }
+    let s = big_str(a)
+    if d.neg && s != "0" { "-".concat(s) } else { s }
+}
+
+test "BigInt decimal and radix text matches an independent conversion and parses back" {
+    provide { Engine } {
+        let result = check(seed: 61, trials: 1000) { mut tc =>
+            let d = draw_big(mut tc, 12)?
+            let radix = tc.unsigned(2, 36)?.to_u32()
+            let s = d.x.to_str()
+            let r = d.x.to_str_radix(radix)
+            let back = std.bigint.BigInt.parse(s) ?? std.bigint.BigInt.from_i64(12345)
+            let back_r = std.bigint.BigInt.parse_radix(r, radix) ?? std.bigint.BigInt.from_i64(12345)
+            .Some(s == oracle_decimal(d) && back == d.x && back_r == d.x)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+/// Truncated division law: `a == q * b + r`, `|r| < |b|`, `r` zero or with `a`'s sign.
+priv fn division_law(a: std.bigint.BigInt, b: std.bigint.BigInt, q: std.bigint.BigInt, r: std.bigint.BigInt) -> bool {
+    q.mul(b).add(r) == a && r.abs() < b.abs() && (r.is_zero() || r.is_neg() == a.is_neg())
+}
+
+test "BigInt div_rem obeys the truncated division law" {
+    provide { Engine } {
+        let result = check(seed: 62, trials: 1500) { mut tc =>
+            let a = draw_big(mut tc, 30)?.x
+            let b = draw_big(mut tc, 30)?.x
+            if b.is_zero() { return .None }
+            let qr = try std.bigint.BigInt.div_rem(a, b)
+            let .Ok((q, r)) = qr else { return .Some(false) }
+            let q2 = a.div(b) ?? std.bigint.BigInt.from_i64(7)
+            let r2 = a.rem(b) ?? std.bigint.BigInt.from_i64(7)
+            .Some(division_law(a, b, q, r) && q2 == q && r2 == r)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "BigInt div_rem recovers a known quotient and remainder" {
+    provide { Engine } {
+        let result = check(seed: 63, trials: 1500) { mut tc =>
+            let b = draw_big(mut tc, 25)?.x
+            if b.is_zero() { return .None }
+            let q = draw_big(mut tc, 25)?.x
+            // A remainder below |b| with the dividend's sign, built from b's own top bits.
+            let cut = tc.unsigned(1, b.bit_len())?
+            let r0 = b.abs().shr(cut)
+            let r = if tc.boolean()? { b.abs().sub(std.bigint.BigInt.one()) } else { r0 }
+            let a0 = q.mul(b)
+            let neg_a = if a0.is_zero() { tc.boolean()? } else { a0.is_neg() }
+            let a = if neg_a { a0.sub(r) } else { a0.add(r) }
+            let rr = if neg_a { r.neg() } else { r }
+            if !a.is_zero() && a.is_neg() != neg_a { return .None }
+            let got = try std.bigint.BigInt.div_rem(a, b)
+            .Some(got is .Ok((gq, gr)) && gq == q && gr == rr)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "BigInt multiplication is commutative, distributive and invertible across Karatsuba sizes" {
+    provide { Engine } {
+        let result = check(seed: 64, trials: 800) { mut tc =>
+            let a = draw_big(mut tc, 60)?.x
+            let b = draw_big(mut tc, 60)?.x
+            let c = draw_big(mut tc, 30)?.x
+            let ab = a.mul(b)
+            let ok = ab == b.mul(a) && a.mul(b.add(c)) == ab.add(a.mul(c)) && a.mul(a) == a.mul(a.add(std.bigint.BigInt.one())).sub(a)
+            if !b.is_zero() { ok = ok && (ab.div(b) ?? std.bigint.BigInt.one()) == a && (ab.rem(b) ?? std.bigint.BigInt.one()).is_zero() }
+            .Some(ok && a.add(b).sub(b) == a)
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "BigInt bitwise operations obey two's complement identities and shifts are floor scaling" {
+    provide { Engine } {
+        let result = check(seed: 65, trials: 1500) { mut tc =>
+            let a = draw_big(mut tc, 8)?.x
+            let b = draw_big(mut tc, 8)?.x
+            let k = tc.unsigned(0, 300)?
+            let p = std.bigint.BigInt.one().shl(k)
+            let and = a.bit_and(b)
+            let or = a.bit_or(b)
+            let floor_q = {
+                let qr = std.bigint.BigInt.div_rem(a, p) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+                let (q, r) = qr
+                if r.is_neg() { q.sub(std.bigint.BigInt.one()) } else { q }
+            }
+            .Some(and.add(or) == a.add(b) && a.bit_xor(b) == or.sub(and)
+                && a.bit_not() == a.neg().sub(std.bigint.BigInt.one())
+                && a.shl(k) == a.mul(p) && a.shr(k) == floor_q
+                && a.bit_and(a.bit_not()).is_zero())
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "BigInt converts to f64 like parsing its decimal text, and to i64 and u64 by its low bits" {
+    provide { Engine } {
+        let result = check(seed: 66, trials: 1500) { mut tc =>
+            let d = draw_big(mut tc, 18)?
+            let x = d.x
+            let nan = std.f64.from_bits(0x7ff8_0000_0000_0001)
+            let want = std.num.parse_f64(x.to_str()) ?? nan
+            let low: u64 = if d.limbs.len() == 0 { 0 } else { d.limbs[d.limbs.len() - 1] }
+            let wrapped: u64 = if d.neg { std.u64.wrapping_sub(0, low) } else { low }
+            let lo_i = std.bigint.BigInt.from_i64(std.i64.MIN)
+            let hi_i = std.bigint.BigInt.from_i64(std.i64.MAX)
+            let fits_i = x >= lo_i && x <= hi_i
+            let fits_u = !x.is_neg() && x <= std.bigint.BigInt.from_u64(std.u64.MAX)
+            let ci = try x.to_i64_checked()
+            let cu = try x.to_u64_checked()
+            .Some(x.to_f64().to_bits() == want.to_bits()
+                && x.to_u64_wrapping() == wrapped && x.to_i64_wrapping() == as_i64(wrapped)
+                && ci.is_ok() == fits_i && cu.is_ok() == fits_u
+                && (!fits_i || (ci is .Ok(v) && std.bigint.BigInt.from_i64(v) == x))
+                && (!fits_u || (cu is .Ok(w) && std.bigint.BigInt.from_u64(w) == x)))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "BigInt values near the top of the f64 range round like parse_f64" {
+    provide { Engine } {
+        let result = check(seed: 67, trials: 1500) { mut tc =>
+            let top = tc.unsigned(1000, 1030)?
+            let x = std.bigint.BigInt.one().shl(top)
+            let below = tc.unsigned(0, std.u64.MAX)?
+            let shift = tc.unsigned(0, top - 64)?
+            let y = x.sub(std.bigint.BigInt.from_u64(below).shl(shift))
+            let nan = std.f64.from_bits(0x7ff8_0000_0000_0001)
+            .Some(y.to_f64().to_bits() == (std.num.parse_f64(y.to_str()) ?? nan).to_bits())
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "BigInt pow matches repeated multiplication" {
+    provide { Engine } {
+        let result = check(seed: 68, trials: 1000) { mut tc =>
+            let a = draw_big(mut tc, 3)?.x
+            let e = tc.unsigned(0, 20)?
+            let want = std.bigint.BigInt.one()
+            for _ in 0..e { want = want.mul(a) }
+            .Some(a.pow(e.to_u32()) == want)
+        }
+        assert diagnostic(result) == ""
+    }
+}

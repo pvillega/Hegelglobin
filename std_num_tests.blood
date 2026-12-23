@@ -1,0 +1,159 @@
+namespace hegelglobin
+
+priv const DIGITS: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+// Bytes next to the digit ranges, where SWAR range tricks go wrong.
+priv const JUNK: str = "/:@[`{GgZz+- _.\t\n"
+
+priv fn digit_of(b: u8) -> u64 {
+    let x = b.to_u64()
+    if x >= 48 && x <= 57 { return x - 48 }
+    if x >= 97 && x <= 122 { return x - 87 }
+    if x >= 65 && x <= 90 { return x - 55 }
+    99
+}
+
+/// A numeral in `radix`: an optional sign, leading zeros, digits, and sometimes junk bytes.
+priv fn draw_numeral(mut tc: Case, radix: u64) -> Option<str> needs { Engine } {
+    let s = ""
+    let sign = tc.integer(0, 5)?
+    if sign == 1 { s.push("+") }
+    if sign == 2 { s.push("-") }
+    let zeros = tc.integer(0, 40)?
+    for _ in 0..zeros.to_u64() { s.push("0") }
+    let n = tc.integer(0, 24)?
+    for _ in 0..n.to_u64() {
+        if tc.integer(0, 15)? == 0 {
+            let j = tc.integer(0, (JUNK.len() - 1).to_i64())?.to_u64()
+            s.push(JUNK[j..j + 1])
+        } else {
+            let d = tc.integer(0, (radix - 1).to_i64())?.to_u64()
+            let c = DIGITS[d..d + 1]
+            if tc.boolean()? { s.push(std.text.ascii_upper_str(c)) } else { s.push(c) }
+        }
+    }
+    .Some(s)
+}
+
+/// What a correct parser must say: "ok:V", "ovf", "mal:AT", or "ovf|mal:AT" when the digits
+/// before the first bad byte already overflow (the docs leave that order open).
+priv fn ref_parse(s: str, radix: u64, signed: bool) -> str {
+    let n = s.len()
+    let i = 0u64
+    let neg = false
+    if n > 0 && (s.byte(0) == 43 || (signed && s.byte(0) == 45)) {
+        neg = s.byte(0) == 45
+        i = 1
+    }
+    if i == n { return "mal:${n}" }
+    let limit: u64 = if !signed { std.u64.MAX } else if neg { 9223372036854775808 } else { 9223372036854775807 }
+    let acc = 0u64
+    let ovf = false
+    for j in i..n {
+        let d = digit_of(s.byte(j))
+        if d >= radix { return if ovf { "ovf|mal:${j}" } else { "mal:${j}" } }
+        if !ovf {
+            if acc > (limit - d) / radix { ovf = true } else { acc = acc * radix + d }
+        }
+    }
+    if ovf { return "ovf" }
+    if signed && neg && acc > 0 {
+        if acc == 9223372036854775808 { return "ok:-9223372036854775808" }
+        return "ok:-${acc}"
+    }
+    "ok:${acc}"
+}
+
+priv fn agrees(got: str, want: str) -> bool {
+    if got == want { return true }
+    want.starts_with("ovf|") && (got == "ovf" || got == want[4..want.len()])
+}
+
+priv fn got_u64(s: str, radix: u8) -> str {
+    try {
+        let v = std.num.parse_u64_radix(s, radix)?
+        "ok:${v}"
+    } catch {
+        std.Malformed { at } => "mal:${at}",
+        std.Overflow {} => "ovf",
+    }
+}
+
+priv fn got_i64(s: str, radix: u8) -> str {
+    try {
+        let v = std.num.parse_i64_radix(s, radix)?
+        "ok:${v}"
+    } catch {
+        std.Malformed { at } => "mal:${at}",
+        std.Overflow {} => "ovf",
+    }
+}
+
+priv fn got_dec_u64(s: str) -> str {
+    try { let v = std.num.parse_u64(s)?; "ok:${v}" } catch { std.Malformed { at } => "mal:${at}", std.Overflow {} => "ovf" }
+}
+
+priv fn got_dec_i64(s: str) -> str {
+    try { let v = std.num.parse_i64(s)?; "ok:${v}" } catch { std.Malformed { at } => "mal:${at}", std.Overflow {} => "ovf" }
+}
+
+test "parse_u64_radix agrees with a naive parser" {
+    provide { Engine } {
+        let result = check(seed: 1, trials: 3000) { mut tc =>
+            let radix = tc.integer(2, 36)?.to_u64()
+            let s = draw_numeral(mut tc, radix)?
+            .Some(agrees(got_u64(s, radix.to_u8()), ref_parse(s, radix, false)))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "parse_u64_radix base 16 agrees with a naive parser" {
+    provide { Engine } {
+        let result = check(seed: 2, trials: 3000) { mut tc =>
+            let s = draw_numeral(mut tc, 16)?
+            .Some(agrees(got_u64(s, 16), ref_parse(s, 16, false)))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "parse_i64_radix agrees with a naive parser" {
+    provide { Engine } {
+        let result = check(seed: 3, trials: 3000) { mut tc =>
+            let radix = tc.integer(2, 36)?.to_u64()
+            let s = draw_numeral(mut tc, radix)?
+            .Some(agrees(got_i64(s, radix.to_u8()), ref_parse(s, radix, true)))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "decimal parse_u64 and parse_i64 agree with a naive parser" {
+    provide { Engine } {
+        let result = check(seed: 4, trials: 3000) { mut tc =>
+            let s = draw_numeral(mut tc, 10)?
+            .Some(agrees(got_dec_u64(s), ref_parse(s, 10, false)) && agrees(got_dec_i64(s), ref_parse(s, 10, true)))
+        }
+        assert diagnostic(result) == ""
+    }
+}
+
+test "integers round trip through decimal and hex text" {
+    provide { Engine } {
+        let result = check(seed: 5, trials: 2000) { mut tc =>
+            let x = tc.integer(std.i64.MIN, std.i64.MAX)?
+            let u = tc.unsigned(0, std.u64.MAX)?
+            let w = tc.integer(0, 20)?.to_u64()
+            let s = ""
+            std.text.push_i64(mut s, x)
+            let t = ""
+            std.text.push_u64(mut t, u)
+            let h = std.text.fmt_hex_u64(u, w)
+            let hu = std.text.fmt_hex_u64_upper(u, w)
+            .Some(got_dec_i64(s) == "ok:${x}" && got_dec_u64(t) == "ok:${u}"
+                && got_u64(h, 16) == "ok:${u}" && got_u64(hu, 16) == "ok:${u}"
+                && h.len() >= w && std.text.i64_len(x) == s.len() && std.text.decimal_len(u) == t.len())
+        }
+        assert diagnostic(result) == ""
+    }
+}

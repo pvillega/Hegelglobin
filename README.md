@@ -52,8 +52,14 @@ blood test --engine native
 The script uses `curl` and `shasum` to fetch and verify the header and static
 library from [libhegel 0.53.10](https://github.com/hegeldev/hegel/releases/tag/libhegel/0.53.10).
 Run it once per checkout and target machine. It selects Linux arm64, Linux
-x86-64 or macOS arm64. Only Linux arm64 has been tested here. No Hegel server,
+x86-64 or macOS arm64. No Hegel server,
 Python installation or Rust build is needed.
+
+The suite includes seven adapter tests and 58 properties against Blood's
+standard library. The `std_*_tests.blood` files cover numbers, text, collections,
+JSON, encodings, compression and time. To run just the adapter tests, use
+`blood test hegel_tests.blood --engine native`. For an example of checking a
+collection against a simpler model, see [the map tests](std_collections_tests.blood).
 
 ## Use it in another package
 
@@ -151,10 +157,12 @@ compiler crashes, provide a VM backend or cover Hegel's state-machine API.
 `main` and version tags. You can also run it manually from the Actions tab.
 Each Linux x86-64, Linux arm64 and macOS arm64 job checks and lints Blood,
 checks the C bridge, and runs native tests in debug and release modes.
-Linux x86-64 also runs AddressSanitizer.
+Linux x86-64 also runs AddressSanitizer. The workflow includes the standard
+macOS runner only when the repository is public, so it stays within
+[GitHub's free public runner policy](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories).
 
 To prepare a release, update `version` in `package.blood` and push a matching
-`vX.Y.Z` tag on the intended commit. Once all three jobs pass, the workflow
+`vX.Y.Z` tag on the intended commit. Once all test jobs pass, the workflow
 creates a **draft GitHub Release** with generated notes, a source archive and
 its SHA-256 checksum. Review the draft and publish it from GitHub Releases.
 Branch pushes and manual runs never create releases. The archive extracts into
