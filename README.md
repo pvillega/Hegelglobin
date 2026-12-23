@@ -144,3 +144,18 @@ rejected inputs from exhausted draws, and copies the final report before
 freeing the run. It follows Hegel's [C example](https://github.com/hegeldev/hegel/blob/libhegel/0.53.10/libhegel/examples/failing.c).
 This is a native test library, not a compiler plugin. It doesn't intercept
 compiler crashes, provide a VM backend or cover Hegel's state-machine API.
+
+## CI and releases
+
+[GitHub Actions](.github/workflows/ci.yml) checks pull requests, pushes to
+`main` and version tags. You can also run it manually from the Actions tab.
+Each Linux x86-64, Linux arm64 and macOS arm64 job checks and lints Blood,
+checks the C bridge, and runs native tests in debug and release modes.
+Linux x86-64 also runs AddressSanitizer.
+
+To prepare a release, update `version` in `package.blood` and push a matching
+`vX.Y.Z` tag on the intended commit. Once all three jobs pass, the workflow
+creates a **draft GitHub Release** with generated notes, a source archive and
+its SHA-256 checksum. Review the draft and publish it from GitHub Releases.
+Branch pushes and manual runs never create releases. The archive extracts into
+`hegelglobin/`; run `./setup.sh` there to fetch the platform-specific library.

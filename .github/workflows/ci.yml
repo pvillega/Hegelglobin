@@ -1,0 +1,78 @@
+name: CI and releases
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Native tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Blood and libhegel
+        shell: bash
+        run: |
+          version=0.0.20
+          installer="$RUNNER_TEMP/install-blood.sh"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" -o "$installer"
+          echo "2e2c0e901fda87443130bc45e69678974c581a466e645b441b3dc0d0dfe44ab8  $installer" | shasum -a 256 -c -
+          sh "$installer" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          ./setup.sh
+      - name: Check Blood and the C bridge
+        run: |
+          blood --version
+          blood check
+          blood lint
+          clang -std=c11 -Wall -Wextra -Werror -fsyntax-only bridge.c
+      - run: blood test --engine native
+      - run: blood test --engine native --release
+      - if: matrix.os == 'ubuntu-24.04'
+        run: blood test --engine native --asan
+
+  release:
+    name: Draft GitHub release
+    needs: test
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check tag against package.blood
+        shell: bash
+        run: |
+          version=$(sed -nE 's/^[[:space:]]*version: "([0-9]+\.[0-9]+\.[0-9]+)"[[:space:]]*$/\1/p' package.blood)
+          if [[ -z "$version" || "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo 'Expected a vX.Y.Z tag matching package.blood' >&2
+            exit 1
+          fi
+      - name: Package tested sources
+        run: |
+          archive="hegelglobin-$GITHUB_REF_NAME.tar.gz"
+          git archive --prefix=hegelglobin/ -o "$archive" HEAD
+          sha256sum "$archive" > "$archive.sha256"
+      - name: Create draft with release notes and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="hegelglobin-$GITHUB_REF_NAME.tar.gz"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes \
+            --title "Hegelglobin $GITHUB_REF_NAME" "$archive" "$archive.sha256"
