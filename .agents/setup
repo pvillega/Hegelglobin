@@ -17,4 +17,4 @@ if [[ ! -x "$HOME/.blood/bin/blood" || ! -s "$HOME/.blood/default/std-store/sysr
     sh "$installer" --version "$version"
 fi
 ln -sfn "$HOME/.blood/bin/blood" "$HOME/.local/bin/blood"
-blood --version
+"$HOME/.local/bin/blood" --version
