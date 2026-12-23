@@ -1,0 +1,99 @@
+namespace hegelglobin
+
+test "bounded integers" {
+    provide { Engine } {
+        let result = check(trials: 30) { mut tc =>
+            let n = tc.integer(-7, 53)?
+            .Some(n >= -7 && n <= 53)
+        }
+        assert result is .Passed
+    }
+}
+
+// Same threshold as libhegel/examples/failing.c.
+test "shrinks to the boundary and replays the actual witness" {
+    provide { Engine } {
+        let result = check(seed: 12648430, trials: 200) { mut tc =>
+            .Some(tc.integer(0, 100)? < 5)
+        }
+        let .Failed { draws, replay, caveat } = result else { std.test.fail_msg("expected counterexample"); return }
+        assert draws.trim() == "integer: 5"
+        assert caveat == ""
+        assert replay.len() > 0
+        let again = check(replay: replay.clone()) { mut tc =>
+            .Some(tc.integer(0, 100)? != 5)
+        }
+        assert again is .Failed { .. }
+        property(replay: replay.clone()) { mut tc =>
+            .Some(tc.integer(0, 100)? == 5)
+        }
+    }
+}
+
+test "replay from hegeltest 0.6.3 for Python" {
+    provide { Engine } {
+        // @hegel.test, assert tc.draw(gs.integers(-100, 100)) < 17
+        let result = check(replay: "AAEAAAAACgEAAAAR") { mut tc =>
+            .Some(tc.integer(-100, 100)? < 17)
+        }
+        let .Failed { draws, .. } = result else { std.test.fail_msg("expected Python witness"); return }
+        assert draws.trim() == "integer: 17"
+        let drift = check(replay: "AAEAAAAACgEAAAAR") { mut tc => tc.boolean() }
+        assert drift is .Error(_)
+    }
+}
+
+test "multiple draws and dependent byte lengths" {
+    provide { Engine } {
+        let result = check(seed: 98, trials: 100) { mut tc =>
+            let short = tc.boolean()?
+            let x = tc.float(-2.5, 0.75)?
+            let n = if short { 0u64 } else { 73u64 }
+            let data = tc.bytes(n, n)?
+            let more = tc.bytes(1, 8)?
+            .Some(x >= -2.5 && x <= 0.75 && data.len() == n && more.len() >= 1 && more.len() <= 8)
+        }
+        assert result is .Passed
+    }
+}
+
+test "unsigned values above the sign bit and Unicode scalar lengths" {
+    provide { Engine } {
+        let result = check(seed: 53, trials: 100) { mut tc =>
+            let max = 18446744073709551615u64
+            let high = tc.unsigned(max - 500, max)?
+            let exact = tc.unsigned(max, max)?
+            let s = tc.text(7, 7)?
+            let empty = tc.text(0, 0)?
+            .Some(high >= max - 500 && exact == max && std.text.char_count(s) == 7 && empty == "")
+        }
+        assert result is .Passed
+    }
+}
+
+test "rejecting cases does not hide failures" {
+    provide { Engine } {
+        let result = check(trials: 80) { mut tc =>
+            let n = tc.integer(0, 100)?
+            if n < 10 { .None } else { .Some(n < 11) }
+        }
+        let .Failed { draws, .. } = result else { std.test.fail_msg("expected failure"); return }
+        assert draws.trim() == "integer: 11"
+        let empty = check(trials: 10) { mut tc =>
+            let _ = tc.integer(0, 1000)?
+            .None
+        }
+        assert empty is .Error(_)
+    }
+}
+
+test "invalid settings and draws are errors, not failures" {
+    provide { Engine } {
+        let bad = check(replay: "invalid!") { mut tc => tc.boolean() }
+        assert bad is .Error(_)
+        let zero = check(trials: 0) { mut tc => tc.boolean() }
+        assert zero is .Error(_)
+        let reversed = check(trials: 1) { mut tc => .Some(tc.integer(8, 7)? == 8) }
+        assert reversed is .Error(_)
+    }
+}

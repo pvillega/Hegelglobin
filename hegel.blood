@@ -1,0 +1,118 @@
+namespace hegelglobin
+
+priv extern service Native {
+    fn start(seed: u64, trials: u64, replay: [u8]) -> std.ffi.MutPtr<u8> = "hg_start";
+    fn close(run: std.ffi.MutPtr<u8>) = "hg_close";
+    fn next(run: std.ffi.MutPtr<u8>) -> bool = "hg_next";
+    fn complete(run: std.ffi.MutPtr<u8>, held: bool, rejected: bool) = "hg_complete";
+    fn finish(run: std.ffi.MutPtr<u8>) -> u32 = "hg_finish";
+    fn read(run: std.ffi.MutPtr<u8>, field: u32, mut dst: [u8]) -> u64 = "hg_read";
+    fn integer(run: std.ffi.MutPtr<u8>, lo: i64, hi: i64, mut value: i64) -> bool = "hg_integer";
+    fn unsigned(run: std.ffi.MutPtr<u8>, lo: u64, hi: u64, mut value: u64) -> bool = "hg_unsigned";
+    fn print(data: [u8]) = "hg_print";
+    fn text(run: std.ffi.MutPtr<u8>, lo: u64, hi: u64) -> u64 = "hg_text";
+    fn boolean(run: std.ffi.MutPtr<u8>, mut value: bool) -> bool = "hg_boolean";
+    fn float(run: std.ffi.MutPtr<u8>, lo: f64, hi: f64, mut value: f64) -> bool = "hg_float";
+    fn bytes(run: std.ffi.MutPtr<u8>, lo: u64, hi: u64) -> u64 = "hg_bytes";
+    fn take_bytes(run: std.ffi.MutPtr<u8>, mut dst: [u8]) -> bool = "hg_take_bytes";
+}
+
+pub bundle Engine = { Native }
+
+pub struct Options {
+    pub seed: u64 = 0,
+    pub trials: u64 = 100,
+    pub replay: str = "",
+}
+
+pub struct Case {
+    priv run: std.ffi.MutPtr<u8>,
+}
+
+pub fn Case.integer(mut tc: Case, lo: i64, hi: i64) -> Option<i64> needs { Engine } {
+    let value = 0i64
+    if Native.integer(tc.run, lo, hi, mut value) { .Some(value) } else { .None }
+}
+
+pub fn Case.unsigned(mut tc: Case, lo: u64, hi: u64) -> Option<u64> needs { Engine } {
+    let value = 0u64
+    if Native.unsigned(tc.run, lo, hi, mut value) { .Some(value) } else { .None }
+}
+
+pub fn Case.boolean(mut tc: Case) -> Option<bool> needs { Engine } {
+    let value = false
+    if Native.boolean(tc.run, mut value) { .Some(value) } else { .None }
+}
+
+pub fn Case.float(mut tc: Case, lo: f64, hi: f64) -> Option<f64> needs { Engine } {
+    let value = 0.0f64
+    if Native.float(tc.run, lo, hi, mut value) { .Some(value) } else { .None }
+}
+
+priv fn take(tc: Case, n: u64) -> Option<std.bytes.Bytes> needs { Engine } {
+    if n == 18446744073709551615u64 { return .None }
+    let buf = std.bytes.Bytes.zeroed(n)
+    if !Native.take_bytes(tc.run, mut buf.slice_mut(0, n)) { return .None }
+    .Some(move buf)
+}
+
+pub fn Case.bytes(mut tc: Case, lo: u64, hi: u64) -> Option<Vec<u8>> needs { Engine } {
+    let buf = take(tc, Native.bytes(tc.run, lo, hi))?
+    .Some(buf.into_vec())
+}
+
+pub fn Case.text(mut tc: Case, lo: u64, hi: u64) -> Option<str> needs { Engine } {
+    let buf = take(tc, Native.text(tc.run, lo, hi))?
+    .Some(std.text.from_utf8_lossy(buf))
+}
+
+pub enum Outcome {
+    Passed,
+    Failed { draws: str, replay: str, caveat: str },
+    Error(str),
+}
+
+priv fn read(run: std.ffi.MutPtr<u8>, field: u32) -> str needs { Engine } {
+    let buf = std.bytes.Bytes.zeroed(0)
+    let n = Native.read(run, field, mut buf.slice_mut(0, 0))
+    if n == 0 { return "" }
+    buf.resize(n, 0)
+    let _ = Native.read(run, field, mut buf.slice_mut(0, n))
+    std.text.from_utf8_lossy(buf)
+}
+
+@inline
+pub fn check(options: Options, body: |mut Case| -> Option<bool>) -> Outcome needs { Engine } {
+    let run = Native.start(options.seed, options.trials, options.replay)
+    if run.is_null() {
+        .Error("cannot allocate Hegel run")
+    } else {
+        defer Native.close(run)
+        while Native.next(run) {
+            let tc = Case { run }
+            let held = body(mut tc)
+            Native.complete(run, held ?? false, held.is_none())
+        }
+        match Native.finish(run) {
+            0 => .Passed,
+            1 => .Failed { draws: read(run, 1), replay: read(run, 2), caveat: read(run, 3) },
+            _ => .Error(read(run, 0)),
+        }
+    }
+}
+
+@inline
+pub fn property(options: Options, body: |mut Case| -> Option<bool>) needs { Engine, std.test.Asserts } {
+    let result = check(options) { mut tc => body(mut tc) }
+    let diagnostic = match result {
+        .Passed => "",
+        .Error(message) => "Hegel error: ${message}",
+        .Failed { draws, replay, caveat } => {
+            let hint = if replay.len() > 0 { "\nreplay: \"${replay}\"" } else { "" }
+            "Hegel counterexample:\n${draws}${hint}\n${caveat}"
+        },
+    }
+    // Blood truncates long assertion operands. Preserve the entire replay token.
+    if diagnostic.len() > 200 { Native.print(diagnostic) }
+    assert diagnostic == ""
+}
