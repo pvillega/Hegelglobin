@@ -54,7 +54,7 @@ priv fn oracle_decimal(d: Drawn) -> str {
 
 test "BigInt decimal and radix text matches an independent conversion and parses back" {
     provide { Engine } {
-        let result = check(seed: 61, trials: 1000) { mut tc =>
+        let result = property(seed: 61, trials: 1000) { mut tc =>
             let d = draw_big(mut tc, 12)?
             let radix = tc.unsigned(2, 36)?.to_u32()
             let s = d.x.to_str()
@@ -63,7 +63,7 @@ test "BigInt decimal and radix text matches an independent conversion and parses
             let back_r = std.bigint.BigInt.parse_radix(r, radix) ?? std.bigint.BigInt.from_i64(12345)
             .Some(s == oracle_decimal(d) && back == d.x && back_r == d.x)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -74,7 +74,7 @@ priv fn division_law(a: std.bigint.BigInt, b: std.bigint.BigInt, q: std.bigint.B
 
 test "BigInt div_rem obeys the truncated division law" {
     provide { Engine } {
-        let result = check(seed: 62, trials: 1500) { mut tc =>
+        let result = property(seed: 62, trials: 1500) { mut tc =>
             let a = draw_big(mut tc, 30)?.x
             let b = draw_big(mut tc, 30)?.x
             if b.is_zero() { return .None }
@@ -84,13 +84,13 @@ test "BigInt div_rem obeys the truncated division law" {
             let r2 = a.rem(b) ?? std.bigint.BigInt.from_i64(7)
             .Some(division_law(a, b, q, r) && q2 == q && r2 == r)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "BigInt div_rem recovers a known quotient and remainder" {
     provide { Engine } {
-        let result = check(seed: 63, trials: 1500) { mut tc =>
+        let result = property(seed: 63, trials: 1500) { mut tc =>
             let b = draw_big(mut tc, 25)?.x
             if b.is_zero() { return .None }
             let q = draw_big(mut tc, 25)?.x
@@ -106,13 +106,13 @@ test "BigInt div_rem recovers a known quotient and remainder" {
             let got = try std.bigint.BigInt.div_rem(a, b)
             .Some(got is .Ok((gq, gr)) && gq == q && gr == rr)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "BigInt multiplication is commutative, distributive and invertible across Karatsuba sizes" {
     provide { Engine } {
-        let result = check(seed: 64, trials: 800) { mut tc =>
+        let result = property(seed: 64, trials: 800) { mut tc =>
             let a = draw_big(mut tc, 60)?.x
             let b = draw_big(mut tc, 60)?.x
             let c = draw_big(mut tc, 30)?.x
@@ -121,13 +121,13 @@ test "BigInt multiplication is commutative, distributive and invertible across K
             if !b.is_zero() { ok = ok && (ab.div(b) ?? std.bigint.BigInt.one()) == a && (ab.rem(b) ?? std.bigint.BigInt.one()).is_zero() }
             .Some(ok && a.add(b).sub(b) == a)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "BigInt bitwise operations obey two's complement identities and shifts are floor scaling" {
     provide { Engine } {
-        let result = check(seed: 65, trials: 1500) { mut tc =>
+        let result = property(seed: 65, trials: 1500) { mut tc =>
             let a = draw_big(mut tc, 8)?.x
             let b = draw_big(mut tc, 8)?.x
             let k = tc.unsigned(0, 300)?
@@ -144,13 +144,13 @@ test "BigInt bitwise operations obey two's complement identities and shifts are 
                 && a.shl(k) == a.mul(p) && a.shr(k) == floor_q
                 && a.bit_and(a.bit_not()).is_zero())
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "BigInt converts to f64 like parsing its decimal text, and to i64 and u64 by its low bits" {
     provide { Engine } {
-        let result = check(seed: 66, trials: 1500) { mut tc =>
+        let result = property(seed: 66, trials: 1500) { mut tc =>
             let d = draw_big(mut tc, 18)?
             let x = d.x
             let nan = std.f64.from_bits(0x7ff8_0000_0000_0001)
@@ -169,13 +169,13 @@ test "BigInt converts to f64 like parsing its decimal text, and to i64 and u64 b
                 && (!fits_i || (ci is .Ok(v) && std.bigint.BigInt.from_i64(v) == x))
                 && (!fits_u || (cu is .Ok(w) && std.bigint.BigInt.from_u64(w) == x)))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "BigInt values near the top of the f64 range round like parse_f64" {
     provide { Engine } {
-        let result = check(seed: 67, trials: 1500) { mut tc =>
+        let result = property(seed: 67, trials: 1500) { mut tc =>
             let top = tc.unsigned(1000, 1030)?
             let x = std.bigint.BigInt.one().shl(top)
             let below = tc.unsigned(0, std.u64.MAX)?
@@ -184,19 +184,19 @@ test "BigInt values near the top of the f64 range round like parse_f64" {
             let nan = std.f64.from_bits(0x7ff8_0000_0000_0001)
             .Some(y.to_f64().to_bits() == (std.num.parse_f64(y.to_str()) ?? nan).to_bits())
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "BigInt pow matches repeated multiplication" {
     provide { Engine } {
-        let result = check(seed: 68, trials: 1000) { mut tc =>
+        let result = property(seed: 68, trials: 1000) { mut tc =>
             let a = draw_big(mut tc, 3)?.x
             let e = tc.unsigned(0, 20)?
             let want = std.bigint.BigInt.one()
             for _ in 0..e { want = want.mul(a) }
             .Some(a.pow(e.to_u32()) == want)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }

@@ -98,49 +98,49 @@ priv fn got_dec_i64(s: str) -> str {
 
 test "parse_u64_radix agrees with a naive parser" {
     provide { Engine } {
-        let result = check(seed: 1, trials: 3000) { mut tc =>
+        let result = property(seed: 1, trials: 3000) { mut tc =>
             let radix = tc.integer(2, 36)?.to_u64()
             let s = draw_numeral(mut tc, radix)?
             .Some(agrees(got_u64(s, radix.to_u8()), ref_parse(s, radix, false)))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "parse_u64_radix base 16 agrees with a naive parser" {
     provide { Engine } {
-        let result = check(seed: 2, trials: 3000) { mut tc =>
+        let result = property(seed: 2, trials: 3000) { mut tc =>
             let s = draw_numeral(mut tc, 16)?
             .Some(agrees(got_u64(s, 16), ref_parse(s, 16, false)))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "parse_i64_radix agrees with a naive parser" {
     provide { Engine } {
-        let result = check(seed: 3, trials: 3000) { mut tc =>
+        let result = property(seed: 3, trials: 3000) { mut tc =>
             let radix = tc.integer(2, 36)?.to_u64()
             let s = draw_numeral(mut tc, radix)?
             .Some(agrees(got_i64(s, radix.to_u8()), ref_parse(s, radix, true)))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "decimal parse_u64 and parse_i64 agree with a naive parser" {
     provide { Engine } {
-        let result = check(seed: 4, trials: 3000) { mut tc =>
+        let result = property(seed: 4, trials: 3000) { mut tc =>
             let s = draw_numeral(mut tc, 10)?
             .Some(agrees(got_dec_u64(s), ref_parse(s, 10, false)) && agrees(got_dec_i64(s), ref_parse(s, 10, true)))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "integers round trip through decimal and hex text" {
     provide { Engine } {
-        let result = check(seed: 5, trials: 2000) { mut tc =>
+        let result = property(seed: 5, trials: 2000) { mut tc =>
             let x = tc.integer(std.i64.MIN, std.i64.MAX)?
             let u = tc.unsigned(0, std.u64.MAX)?
             let w = tc.integer(0, 20)?.to_u64()
@@ -154,6 +154,6 @@ test "integers round trip through decimal and hex text" {
                 && got_u64(h, 16) == "ok:${u}" && got_u64(hu, 16) == "ok:${u}"
                 && h.len() >= w && std.text.i64_len(x) == s.len() && std.text.decimal_len(u) == t.len())
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }

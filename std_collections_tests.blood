@@ -13,7 +13,7 @@ priv fn draw_key_space(mut tc: Case) -> Option<i64> needs { Engine } {
 
 test "Map matches an insertion-ordered model" {
     provide { Engine } {
-        let result = check(seed: 31, trials: 600) { mut tc =>
+        let result = property(seed: 31, trials: 600) { mut tc =>
             let space = draw_key_space(mut tc)?
             let ops = tc.integer(0, 300)?
             let m: Map<i64, i64> = Map.new()
@@ -58,7 +58,7 @@ test "Map matches an insertion-ordered model" {
             }
             .Some(ok)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -68,7 +68,7 @@ priv fn skey(k: i64, long: bool) -> str {
 
 test "Map and Set with string keys match a model" {
     provide { Engine } {
-        let result = check(seed: 32, trials: 400) { mut tc =>
+        let result = property(seed: 32, trials: 400) { mut tc =>
             let space = draw_key_space(mut tc)?
             let long = tc.boolean()?
             let ops = tc.integer(0, 200)?
@@ -100,13 +100,13 @@ test "Map and Set with string keys match a model" {
             for i in 0..keys.len() { ok = ok && m.lookup(skey(keys[i], long)) == .Some(vals[i]) && set.contains(skey(keys[i], long)) }
             .Some(ok)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "OrderedMap keeps insertion order through removals" {
     provide { Engine } {
-        let result = check(seed: 33, trials: 600) { mut tc =>
+        let result = property(seed: 33, trials: 600) { mut tc =>
             let space = draw_key_space(mut tc)?
             let ops = tc.integer(0, 300)?
             let m: std.OrderedMap<i64, i64> = std.OrderedMap.new()
@@ -142,7 +142,7 @@ test "OrderedMap keeps insertion order through removals" {
             }
             .Some(ok)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -160,7 +160,7 @@ priv fn sorted_copy(xs: Vec<i64>) -> Vec<i64> {
 
 test "BTreeMap and BTreeSet match a sorted model" {
     provide { Engine } {
-        let result = check(seed: 34, trials: 500) { mut tc =>
+        let result = property(seed: 34, trials: 500) { mut tc =>
             let space = draw_key_space(mut tc)?
             let ops = tc.integer(0, 400)?
             let m: std.BTreeMap<i64, i64> = std.BTreeMap.new()
@@ -206,13 +206,13 @@ test "BTreeMap and BTreeSet match a sorted model" {
             }
             .Some(ok)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "BinaryHeap pops in descending order and sorts ascending" {
     provide { Engine } {
-        let result = check(seed: 35, trials: 600) { mut tc =>
+        let result = property(seed: 35, trials: 600) { mut tc =>
             let ops = tc.integer(0, 300)?
             let space = draw_key_space(mut tc)?
             let h: std.BinaryHeap<i64> = std.BinaryHeap.new()
@@ -240,13 +240,13 @@ test "BinaryHeap pops in descending order and sorts ascending" {
             for i in 0..s.len() { ok = ok && all[i] == s[i] }
             .Some(ok)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "Vec sorting is ordered, stable and a permutation across the 256-item plane switch" {
     provide { Engine } {
-        let result = check(seed: 36, trials: 300) { mut tc =>
+        let result = property(seed: 36, trials: 300) { mut tc =>
             let n = tc.integer(0, 700)?
             let space = draw_key_space(mut tc)?
             let keys: Vec<i64> = []
@@ -279,6 +279,6 @@ test "Vec sorting is ordered, stable and a permutation across the 256-item plane
             for i in 0..want_d.len() { ok = ok && d[i] == want_d[i] }
             .Some(ok)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }

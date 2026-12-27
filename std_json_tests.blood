@@ -183,20 +183,20 @@ priv fn doc_ok(s: str) -> bool { (try std.json.Doc.parse(s)).is_ok() }
 
 test "every strict JSON parser accepts exactly the RFC 8259 documents" {
     provide { Engine } {
-        let result = check(seed: 41, trials: 4000) { mut tc =>
+        let result = property(seed: 41, trials: 4000) { mut tc =>
             let s = ""
             gen_value(mut tc, mut s, 0)?
             if tc.integer(0, 20)? == 0 { s.push(SCALARS[tc.unsigned(0, 25)?]) }
             let want = j_document(s)
             .Some(value_ok(s) == want && typed_ok(s) == want && doc_ok(s) == want)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "re-encoding parsed JSON is a fixed point and reparses" {
     provide { Engine } {
-        let result = check(seed: 42, trials: 3000) { mut tc =>
+        let result = property(seed: 42, trials: 3000) { mut tc =>
             let s = ""
             gen_value(mut tc, mut s, 0)?
             let v = try std.json.Value.parse(s)
@@ -208,7 +208,7 @@ test "re-encoding parsed JSON is a fixed point and reparses" {
             let .Ok(d) = d else { return .Some(false) }
             .Some(j_document(e1) && e1 == e2 && j_document(d.encode()))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -244,7 +244,7 @@ priv fn escape_randomly(mut tc: Case, s: str) -> Option<str> needs { Engine } {
 
 test "JSON strings decode every legal escape and round trip through encode" {
     provide { Engine } {
-        let result = check(seed: 43, trials: 3000) { mut tc =>
+        let result = property(seed: 43, trials: 3000) { mut tc =>
             let s = tc.text(0, 30)?
             let lit = escape_randomly(mut tc, s)?
             let typed = std.json.decode<str>(lit) ?? "\u{fffd}decode failed"
@@ -254,7 +254,7 @@ test "JSON strings decode every legal escape and round trip through encode" {
             for i in 0..enc.len() { if enc.byte(i) < 32 { raw_control = true } }
             .Some(typed == s && cur == s && !raw_control && (std.json.decode<str>(enc) ?? "\u{fffd}") == s)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -277,7 +277,7 @@ priv fn json_int_ok(s: str, signed: bool) -> str {
 
 test "typed JSON integers follow the RFC grammar and the type's range" {
     provide { Engine } {
-        let result = check(seed: 44, trials: 3000) { mut tc =>
+        let result = property(seed: 44, trials: 3000) { mut tc =>
             let s = draw_numeral(mut tc, 10)?
             let wi = json_int_ok(s, true)
             let wu = json_int_ok(s, false)
@@ -287,13 +287,13 @@ test "typed JSON integers follow the RFC grammar and the type's range" {
             let oku = match gu { .Ok(v) => wu == "ok:${v}", .Err(_) => !wu.starts_with("ok:") }
             .Some(oki && oku)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "JSON numbers round trip f64 bits and i64 values" {
     provide { Engine } {
-        let result = check(seed: 45, trials: 3000) { mut tc =>
+        let result = property(seed: 45, trials: 3000) { mut tc =>
             let bits = draw_f64_bits(mut tc)?
             let x = std.f64.from_bits(bits)
             let n = tc.integer(std.i64.MIN, std.i64.MAX)?
@@ -303,7 +303,7 @@ test "JSON numbers round trip f64 bits and i64 values" {
                 && (std.json.decode<i64>(std.json.encode(n)) ?? 0) == n && (try std.json.decode<i64>(std.json.encode(n))).is_ok()
                 && (std.json.decode<u64>(std.json.encode(u)) ?? 0) == u && (try std.json.decode<u64>(std.json.encode(u))).is_ok())
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -319,7 +319,7 @@ priv struct Record {
 
 test "derived JSON round trips records, also through pretty printing" {
     provide { Engine } {
-        let result = check(seed: 46, trials: 2000) { mut tc =>
+        let result = property(seed: 46, trials: 2000) { mut tc =>
             let tags: Vec<str> = []
             let k = tc.integer(0, 4)?
             for _ in 0..k.to_u64() { tags.push(tc.text(0, 8)?) }
@@ -338,7 +338,7 @@ test "derived JSON round trips records, also through pretty printing" {
             let back2 = try std.json.decode<Record>(pretty)
             .Some((back is .Ok(b) && b == r) && (back2 is .Ok(b2) && b2 == r))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -358,7 +358,7 @@ priv fn json_floats_agree(text: str, want_bits: u64) -> bool {
 
 test "JSON float readers round near-midpoints with 17 to 19 digits correctly" {
     provide { Engine } {
-        let result = check(seed: 47, trials: 3000) { mut tc =>
+        let result = property(seed: 47, trials: 3000) { mut tc =>
             let bits = draw_f64_bits(mut tc)? & 0x7fff_ffff_ffff_ffff
             if bits >= 0x7fef_ffff_ffff_ffff { return .None }
             let be = bits >> 52
@@ -385,6 +385,6 @@ test "JSON float readers round near-midpoints with 17 to 19 digits correctly" {
             let t2 = "${sign}${up}e${e}"
             .Some(json_floats_agree(t1, below_bits | sb) && json_floats_agree(t2, (bits + 1) | sb))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }

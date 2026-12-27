@@ -24,9 +24,15 @@ test "shrinks to the boundary and replays the actual witness" {
             .Some(tc.integer(0, 100)? != 5)
         }
         assert again is .Failed { .. }
-        property(replay: replay.clone()) { mut tc =>
+        // property returns the outcome instead of asserting, so a failure reaches the caller.
+        let reported = property(replay: replay.clone()) { mut tc =>
+            .Some(tc.integer(0, 100)? != 5)
+        }
+        assert reported is .Failed { .. }
+        let replayed = property(replay: replay.clone()) { mut tc =>
             .Some(tc.integer(0, 100)? == 5)
         }
+        assert replayed is .Passed
     }
 }
 

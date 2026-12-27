@@ -38,7 +38,7 @@ priv fn ref_adler32(bs: [u8]) -> u32 {
 
 test "deflate, zlib and gzip round trip at every level" {
     provide { Engine } {
-        let result = check(seed: 71, trials: 300) { mut tc =>
+        let result = property(seed: 71, trials: 300) { mut tc =>
             let data = draw_corpus(mut tc)?
             let level = tc.unsigned(0, 9)?.to_u8()
             let opts = std.compress.deflate.Options { max_out: data.len() }
@@ -49,13 +49,13 @@ test "deflate, zlib and gzip round trip at every level" {
             .Some(same_bytes(raw, data) && same_bytes(z, data) && same_bytes(g, data) && same_bytes(d, data)
                 && std.compress.deflate.adler32(data) == ref_adler32(data))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "zstd round trips whole and through chunked streaming" {
     provide { Engine } {
-        let result = check(seed: 72, trials: 300) { mut tc =>
+        let result = property(seed: 72, trials: 300) { mut tc =>
             let data = draw_corpus(mut tc)?
             let whole = std.compress.zstd.decompress(std.compress.zstd.compress(data), data.len()) ?? [1]
             // Stream the input through the encoder in random chunks.
@@ -85,13 +85,13 @@ test "zstd round trips whole and through chunked streaming" {
             let done = try d.finish(mut got)
             .Some(ok && done.is_ok() && same_bytes(whole, data) && same_bytes(streamed, data) && same_bytes(got, data))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "gzip streaming decoder matches one-shot decoding across chunk splits" {
     provide { Engine } {
-        let result = check(seed: 73, trials: 300) { mut tc =>
+        let result = property(seed: 73, trials: 300) { mut tc =>
             let data = draw_corpus(mut tc)?
             let gz = std.compress.gzip.compress_level(data, tc.unsigned(0, 9)?.to_u8())
             let d = std.compress.gzip.Decoder.new()
@@ -107,6 +107,6 @@ test "gzip streaming decoder matches one-shot decoding across chunk splits" {
             let done = try d.finish(mut got)
             .Some(ok && done.is_ok() && same_bytes(got, data))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }

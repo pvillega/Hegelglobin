@@ -101,13 +101,11 @@ pub fn check(options: Options, body: |mut Case| -> Option<bool>) -> Outcome need
     }
 }
 
+/// Runs `check` and prints any counterexample or engine error, with its whole replay token, to
+/// stderr. Returns the outcome so the test asserts on it: `assert result is .Passed`.
 @inline
-pub fn property(options: Options, body: |mut Case| -> Option<bool>) needs { Engine, std.test.Asserts } {
+pub fn property(options: Options, body: |mut Case| -> Option<bool>) -> Outcome needs { Engine } {
     let result = check(options) { mut tc => body(mut tc) }
-    assert diagnostic(result) == ""
-}
-
-priv fn diagnostic(result: Outcome) -> str needs { Engine } {
     let diagnostic = match result {
         .Passed => "",
         .Error(message) => "Hegel error: ${message}",
@@ -116,7 +114,6 @@ priv fn diagnostic(result: Outcome) -> str needs { Engine } {
             "Hegel counterexample:\n${draws}${hint}\n${caveat}"
         },
     }
-    // Blood truncates long assertion operands. Preserve the entire replay token.
-    if diagnostic.len() > 200 { Native.print(diagnostic) }
-    diagnostic
+    if diagnostic.len() > 0 { Native.print(diagnostic) }
+    result
 }

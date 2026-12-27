@@ -160,7 +160,7 @@ priv fn sign_of(bits: u64) -> str { if (bits >> 63) == 1 { "-" } else { "" } }
 
 test "fixed formatting matches the exact decimal value" {
     provide { Engine } {
-        let result = check(seed: 11, trials: 1500) { mut tc =>
+        let result = property(seed: 11, trials: 1500) { mut tc =>
             let bits = draw_f64_bits(mut tc)?
             let decimals = tc.unsigned(0, 18)?
             let x = std.f64.from_bits(bits)
@@ -170,25 +170,25 @@ test "fixed formatting matches the exact decimal value" {
             .Some(away == sign_of(bits).concat(want_fixed(d, decimals, false))
                 && even == sign_of(bits).concat(want_fixed(d, decimals, true)))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "scientific formatting matches the exact decimal value" {
     provide { Engine } {
-        let result = check(seed: 12, trials: 1500) { mut tc =>
+        let result = property(seed: 12, trials: 1500) { mut tc =>
             let bits = draw_f64_bits(mut tc)?
             let decimals = tc.unsigned(0, 18)?
             let got = std.text.fmt_f64_sci(std.f64.from_bits(bits), decimals)
             .Some(got == sign_of(bits).concat(want_sci(parts64(bits), decimals)))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "f32 fixed and scientific formatting match the exact decimal value" {
     provide { Engine } {
-        let result = check(seed: 13, trials: 1500) { mut tc =>
+        let result = property(seed: 13, trials: 1500) { mut tc =>
             let bits = tc.unsigned(0, 0xffff_ffff)?
             if (bits & 0x7f80_0000) == 0x7f80_0000 { return .None }
             let decimals = tc.unsigned(0, 18)?
@@ -200,7 +200,7 @@ test "f32 fixed and scientific formatting match the exact decimal value" {
                 && std.text.fmt_f32_fixed_ties_even(x, decimals) == s.concat(want_fixed(d, decimals, true))
                 && std.text.fmt_f32_sci(x, decimals) == s.concat(want_sci(d, decimals)))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -209,7 +209,7 @@ priv fn f32_or(s: str, fallback: f32) -> f32 { std.num.parse_f32(s) ?? fallback 
 
 test "shortest f64 text parses back to the same bits" {
     provide { Engine } {
-        let result = check(seed: 14, trials: 3000) { mut tc =>
+        let result = property(seed: 14, trials: 3000) { mut tc =>
             let bits = draw_f64_bits(mut tc)?
             let x = std.f64.from_bits(bits)
             let s = ""
@@ -219,20 +219,20 @@ test "shortest f64 text parses back to the same bits" {
             let nan = std.f64.from_bits(0x7ff8_0000_0000_0001)
             .Some(f64_or(s, nan).to_bits() == bits && f64_or(c, nan).to_bits() == bits)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "shortest f32 text parses back to the same bits" {
     provide { Engine } {
-        let result = check(seed: 15, trials: 3000) { mut tc =>
+        let result = property(seed: 15, trials: 3000) { mut tc =>
             let bits = tc.unsigned(0, 0xffff_ffff)?.to_u32()
             if (bits & 0x7f80_0000u32) == 0x7f80_0000u32 { return .None }
             let s = ""
             std.text.push_f32_shortest(mut s, std.f32.from_bits(bits))
             .Some(f32_or(s, std.f32.from_bits(0x7fc0_0001u32)).to_bits() == bits)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -252,7 +252,7 @@ priv fn above(d: Dec) -> Dec { Dec { digits: d.digits.concat("00000001"), frac: 
 
 test "parse_f64 rounds exact midpoints to even and near-midpoints to the nearer float" {
     provide { Engine } {
-        let result = check(seed: 16, trials: 1500) { mut tc =>
+        let result = property(seed: 16, trials: 1500) { mut tc =>
             let bits = draw_f64_bits(mut tc)? & 0x7fff_ffff_ffff_ffff
             if bits >= 0x7fef_ffff_ffff_ffff { return .None }
             let b = bits
@@ -266,13 +266,13 @@ test "parse_f64 rounds exact midpoints to even and near-midpoints to the nearer 
                 && f64_or(spell(below(mid), sci), nan).to_bits() == bits
                 && f64_or(spell(above(mid), sci), nan).to_bits() == bits + 1)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "parse_f32 rounds exact midpoints to even and near-midpoints to the nearer float" {
     provide { Engine } {
-        let result = check(seed: 17, trials: 1500) { mut tc =>
+        let result = property(seed: 17, trials: 1500) { mut tc =>
             let bits = tc.unsigned(0, 0x7f7f_fffe)?
             let be = bits >> 23
             let frac = bits & 0x7f_ffff
@@ -284,6 +284,6 @@ test "parse_f32 rounds exact midpoints to even and near-midpoints to the nearer 
                 && f32_or(spell(below(mid), sci), nan).to_bits().to_u64() == bits
                 && f32_or(spell(above(mid), sci), nan).to_bits().to_u64() == bits + 1)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }

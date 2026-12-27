@@ -76,7 +76,7 @@ priv fn strict_at(bs: [u8]) -> u64 {
 
 test "from_utf8_lossy replaces each maximal ill-formed subpart once" {
     provide { Engine } {
-        let result = check(seed: 21, trials: 3000) { mut tc =>
+        let result = property(seed: 21, trials: 3000) { mut tc =>
             let bs = draw_utf8ish(mut tc)?
             let want = ref_lossy(bs)
             let got = std.text.from_utf8_lossy(bs)
@@ -84,25 +84,25 @@ test "from_utf8_lossy replaces each maximal ill-formed subpart once" {
             b.push_utf8_lossy(bs)
             .Some(same_bytes(std.bytes.of_str(got), want.out) && same_bytes(std.bytes.of_str(b.finish()), want.out))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "strict UTF-8 decoding accepts exactly the valid inputs" {
     provide { Engine } {
-        let result = check(seed: 22, trials: 3000) { mut tc =>
+        let result = property(seed: 22, trials: 3000) { mut tc =>
             let bs = draw_utf8ish(mut tc)?
             let want = ref_lossy(bs)
             let at = strict_at(bs)
             .Some(at == want.first_bad)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "scalars re-encode to the same text and boundaries match the bytes" {
     provide { Engine } {
-        let result = check(seed: 23, trials: 2000) { mut tc =>
+        let result = property(seed: 23, trials: 2000) { mut tc =>
             let s = tc.text(0, 40)?
             let rebuilt = ""
             let n = 0u64
@@ -117,7 +117,7 @@ test "scalars re-encode to the same text and boundaries match the bytes" {
             }
             .Some(ok)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -191,7 +191,7 @@ priv fn naive_replace(s: str, from: str, to: str) -> str {
 
 test "search agrees with a naive byte scan" {
     provide { Engine } {
-        let result = check(seed: 24, trials: 3000) { mut tc =>
+        let result = property(seed: 24, trials: 3000) { mut tc =>
             let s = draw_small(mut tc, 30)?
             let needle = draw_small(mut tc, 3)?
             if needle == "" { return .None }
@@ -208,13 +208,13 @@ test "search agrees with a naive byte scan" {
                 && (std.text.find_sub_in(s, std.num.min(from, s.len()), s.len(), needle) ?? std.u64.MAX)
                     == naive_find(s[0..s.len()], needle, std.num.min(from, s.len())))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "split, splitn, replace and join agree with naive versions" {
     provide { Engine } {
-        let result = check(seed: 25, trials: 3000) { mut tc =>
+        let result = property(seed: 25, trials: 3000) { mut tc =>
             let s = draw_small(mut tc, 30)?
             let sep = draw_small(mut tc, 3)?
             if sep == "" { return .None }
@@ -234,7 +234,7 @@ test "split, splitn, replace and join agree with naive versions" {
                 && std.text.join(s.split(sep), sep) == s
                 && s.replace(sep, to) == naive_replace(s, sep, to))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -242,7 +242,7 @@ priv fn is_ws(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 12 || b == 1
 
 test "trim, lines and split_whitespace agree with naive versions" {
     provide { Engine } {
-        let result = check(seed: 26, trials: 3000) { mut tc =>
+        let result = property(seed: 26, trials: 3000) { mut tc =>
             let s = draw_small(mut tc, 30)?
             let a = 0u64
             while a < s.len() && is_ws(s.byte(a)) { a += 1 }
@@ -270,7 +270,7 @@ test "trim, lines and split_whitespace agree with naive versions" {
             .Some(s.trim() == s[a..b] && std.text.trim_start(s) == s[z..s.len()] && std.text.trim_end(s) == s[0..y]
                 && same_strs(s.lines(), want_lines) && same_strs(std.text.split_whitespace(s), words))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -285,13 +285,13 @@ priv fn naive_cmp(a: str, b: str) -> Ordering {
 
 test "cmp orders bytes lexicographically" {
     provide { Engine } {
-        let result = check(seed: 27, trials: 3000) { mut tc =>
+        let result = property(seed: 27, trials: 3000) { mut tc =>
             let prefix = draw_small(mut tc, 30)?
             let a = prefix.concat(draw_small(mut tc, 3)?)
             let b = prefix.concat(draw_small(mut tc, 3)?)
             .Some(std.text.cmp(a, b) == naive_cmp(a, b) && std.text.cmp(b, a) == naive_cmp(b, a))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -317,7 +317,7 @@ priv fn naive_osa(a: str, b: str) -> u64 {
 
 test "damerau_levenshtein matches the full OSA matrix within the cap" {
     provide { Engine } {
-        let result = check(seed: 28, trials: 3000) { mut tc =>
+        let result = property(seed: 28, trials: 3000) { mut tc =>
             let a = draw_small(mut tc, 10)?
             let b = draw_small(mut tc, 10)?
             let cap = tc.unsigned(0, 8)?
@@ -325,13 +325,13 @@ test "damerau_levenshtein matches the full OSA matrix within the cap" {
             let want: Option<u64> = if d <= cap { .Some(d) } else { .None }
             .Some(std.text.damerau_levenshtein(a, b, cap) == want)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "case folding helpers agree with per-byte ASCII folding" {
     provide { Engine } {
-        let result = check(seed: 29, trials: 3000) { mut tc =>
+        let result = property(seed: 29, trials: 3000) { mut tc =>
             let s = draw_small(mut tc, 30)?
             let t = draw_small(mut tc, 30)?
             let lo = std.text.ascii_lower_str(s)
@@ -346,13 +346,13 @@ test "case folding helpers agree with per-byte ASCII folding" {
             .Some(ok && std.text.eq_ignore_ascii_case(s, t) == (lo == std.text.ascii_lower_str(t))
                 && (std.text.find_fold_from(s, needle, from) ?? std.u64.MAX) == naive_find(lo, std.text.ascii_lower_str(needle), from))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "repeat and replace_ascii_byte agree with naive versions" {
     provide { Engine } {
-        let result = check(seed: 30, trials: 2000) { mut tc =>
+        let result = property(seed: 30, trials: 2000) { mut tc =>
             let s = draw_small(mut tc, 6)?
             let n = tc.unsigned(0, 20)?
             let want = ""
@@ -364,6 +364,6 @@ test "repeat and replace_ascii_byte agree with naive versions" {
             for i in 0..s.len() { ok = ok && rep.byte(i) == (if s.byte(i) == from { to } else { s.byte(i) }) }
             .Some(ok && std.text.repeat(s, n) == want)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }

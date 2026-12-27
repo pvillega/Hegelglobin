@@ -65,7 +65,7 @@ priv fn mutate(mut tc: Case, s: str, pool: str) -> Option<str> needs { Engine } 
 
 test "base64 encodes like the RFC bit string and strict decoding accepts only canonical text" {
     provide { Engine } {
-        let result = check(seed: 51, trials: 3000) { mut tc =>
+        let result = property(seed: 51, trials: 3000) { mut tc =>
             let bs = draw_bytes(mut tc)?
             let ai = tc.unsigned(0, 3)?
             let alph = b64_of(ai)
@@ -81,13 +81,13 @@ test "base64 encodes like the RFC bit string and strict decoding accepts only ca
             let agree = match strict { .Ok(v) => lenient is .Ok(w) && same_bytes(v, w), .Err(_) => true }
             .Some(enc == want && std.enc.base64_encoded_len(bs.len(), alph) == want.len() && same_bytes(dec, bs) && canon && agree)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "base32 encodes like the RFC bit string and strict decoding accepts only canonical text" {
     provide { Engine } {
-        let result = check(seed: 52, trials: 3000) { mut tc =>
+        let result = property(seed: 52, trials: 3000) { mut tc =>
             let bs = draw_bytes(mut tc)?
             let ai = tc.unsigned(0, 3)?
             let alph = b32_of(ai)
@@ -101,13 +101,13 @@ test "base32 encodes like the RFC bit string and strict decoding accepts only ca
             let canon = match strict { .Ok(v) => ref_encode(v, table, 5, pad) == std.text.ascii_upper_str(m), .Err(_) => true }
             .Some(enc == want && std.enc.base32_encoded_len(bs.len(), alph) == want.len() && same_bytes(dec, bs) && canon)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "hex encodes each byte as two digits and decodes either case" {
     provide { Engine } {
-        let result = check(seed: 53, trials: 3000) { mut tc =>
+        let result = property(seed: 53, trials: 3000) { mut tc =>
             let bs = draw_bytes(mut tc)?
             let want = ""
             for i in 0..bs.len() { want.push(std.text.fmt_hex_u64(bs[i].to_u64(), 2)) }
@@ -122,7 +122,7 @@ test "hex encodes each byte as two digits and decodes either case" {
                 && same_bytes(std.enc.hex_decode_vec(up) ?? [], bs) && canon && r.is_ok() == all_hex
                 && same_bytes(std.text.from_hex(enc) ?? [], bs) && std.text.to_hex(bs) == want)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -144,7 +144,7 @@ priv fn pset(i: u64) -> std.enc.PercentSet {
 
 test "percent encoding escapes exactly the bytes outside each set and decodes back" {
     provide { Engine } {
-        let result = check(seed: 54, trials: 3000) { mut tc =>
+        let result = property(seed: 54, trials: 3000) { mut tc =>
             let s = tc.text(0, 30)?
             let si = tc.unsigned(0, 3)?
             let want = ""
@@ -159,13 +159,13 @@ test "percent encoding escapes exactly the bytes outside each set and decodes ba
             let back = if si == 3 { std.enc.percent_decode_form_bytes(std.bytes.of_str(got)) ?? [] } else { std.enc.percent_decode_bytes(std.bytes.of_str(got)) ?? [] }
             .Some(std.text.ascii_upper_str(got) == std.text.ascii_upper_str(want) && same_bytes(back, std.bytes.of_str(s)))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "percent decoding accepts exactly well-formed escapes" {
     provide { Engine } {
-        let result = check(seed: 55, trials: 3000) { mut tc =>
+        let result = property(seed: 55, trials: 3000) { mut tc =>
             let s = draw_small(mut tc, 12)?
             let n = tc.integer(0, 5)?
             for _ in 0..n.to_u64() {
@@ -193,6 +193,6 @@ test "percent decoding accepts exactly well-formed escapes" {
             let got = try std.enc.percent_decode_bytes(std.bytes.of_str(s))
             .Some(match got { .Ok(v) => ok && same_bytes(v, want), .Err(_) => !ok })
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }

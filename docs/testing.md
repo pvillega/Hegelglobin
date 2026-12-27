@@ -69,9 +69,9 @@ Drawing `end` after `data` keeps every prefix valid, even when the shrinker shor
 
 ## Read a failing run
 
-`property` makes one Blood assertion after Hegel finishes. During the run Hegel can call the closure again to try a smaller input or confirm a failure. Build fresh mutable state inside the closure. A native `assert`, arithmetic trap or out-of-bounds access can terminate the process before Hegel gets a verdict.
+Your test makes one Blood assertion after Hegel finishes. During the run Hegel can call the closure again to try a smaller input or confirm a failure. Build fresh mutable state inside the closure. A native `assert`, arithmetic trap or out-of-bounds access can terminate the process before Hegel gets a verdict.
 
-The examples above use `check` and assert on the outcome. To print the counterexample automatically, replace `let result = hegelglobin.check` with `hegelglobin.property` and remove `assert result is .Passed`. Both take the same options and closure. When inspecting the result yourself, handle all three outcomes:
+The examples above use `check` and assert on the outcome. To also print the counterexample and replay token to stderr, replace `hegelglobin.check` with `hegelglobin.property`. Both take the same options and closure and return the same outcome. When inspecting the result yourself, handle all three outcomes:
 
 | Outcome | What it means | What to do |
 | --- | --- | --- |
@@ -106,7 +106,6 @@ For a lasting regression test, reduce the example to a direct call without Hegel
 
 ## Troubleshooting
 
-- Blood 0.0.20 may report `conditional_assert` when `property` is a test's only assertion. Use `check` with an explicit assertion after the closure as shown above.
 - **Missing header or `-lhegel`:** run `./setup.sh` in the adapter checkout on the target machine. It downloads the platform archive, which Git ignores.
 - **Cannot provide `hegelglobin.Native`:** check the consuming package's `ffi` declaration and test dependency. Both are shown in the [manifest example](../README.md#use-it-in-another-package).
 - **No valid cases:** prefer dependent draws over filtering. If a replay fails to reach the predicate, compare its draws with the original test. Use `replay:` rather than Blood's `--replay` flag.

@@ -36,7 +36,7 @@ test "UTF-8 bytes decode to the original text" {
 - Draw with `tc.integer(lo, hi)?` for `i64`, `tc.unsigned(lo, hi)?` for `u64`, `tc.float(lo, hi)?` for finite `f64`, or `tc.boolean()?`. Bounds are inclusive. `tc.bytes(lo, hi)?` counts bytes; `tc.text(lo, hi)?` counts Unicode scalars. Use bytes for malformed UTF-8.
 - Construct valid combinations directly. For example, draw a buffer, then draw its prefix length with `tc.unsigned(0, data.len())?`. Bound allocations and reset mutable state on each attempt.
 - Propagate a missing draw with `?`. Reserve `.None` for discards. Handle errors from the tested code explicitly: propagating an unexpected missing result as `.None` hides a bug.
-- If the assertion fails, inspect `.Failed { draws, replay, caveat }` or `.Error(message)`. For automatic diagnostics, replace `let result = hegelglobin.check` with `hegelglobin.property` and remove the outer assertion. Blood 0.0.20 can flag `conditional_assert` on the latter form, so use `check` with an explicit assertion for linted suites.
+- If the assertion fails, inspect `.Failed { draws, replay, caveat }` or `.Error(message)`. To print them automatically, replace `hegelglobin.check` with `hegelglobin.property`; it returns the same outcome, so keep the assertion.
 
 ## Run and reduce
 

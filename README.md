@@ -91,19 +91,18 @@ fn page_count(rows: i64) -> i64 { (rows + 24) / 25 }
 
 test "all rows fit on the pages" {
     provide { hegelglobin.Engine } {
-        hegelglobin.property(seed: 494, trials: 200) { mut tc =>
+        let result = hegelglobin.property(seed: 494, trials: 200) { mut tc =>
             let rows = tc.integer(0, 1000)?
             .Some(page_count(rows) * 25 >= rows)
         }
+        assert result is .Passed
     }
 }
 ```
 
-Blood 0.0.20's linter can flag `conditional_assert` on this shorthand. For a
-lint-clean test, use [`check` with an explicit assertion](docs/testing.md#choose-a-property-that-can-catch-a-wrong-answer).
-
 Change the formula to `rows / 25` to see shrinking in action. One row needs a
-page, but the broken function gives it zero. The test fails with:
+page, but the broken function gives it zero. `property` prints the
+counterexample to stderr and the assertion fails:
 
 ```text
 Hegel counterexample:
@@ -137,8 +136,9 @@ closure.** Native assertions and traps exit the test before Hegel can shrink it.
 
 `property` defaults to seed 0 and 100 trials (`hegelglobin.Options {}`).
 Vary the seed to explore different cases. The example database is disabled.
-For programmatic checks, `hegelglobin.check` takes the same arguments and
-returns `.Passed`, `.Failed { draws, replay, caveat }` or `.Error(message)`.
+It returns `.Passed`, `.Failed { draws, replay, caveat }` or `.Error(message)`
+and prints anything but a pass. `hegelglobin.check` takes the same arguments
+and returns the same outcome without printing.
 A replay that never reaches a valid verdict is an error. Text and byte
 diagnostics show the first 64 bytes in hex; the replay token retains the choices.
 

@@ -29,7 +29,7 @@ priv fn same_date(a: std.time.Date, y: i64, m: u64, d: u64) -> bool {
 
 test "civil day numbers match counting days one year at a time" {
     provide { Engine } {
-        let result = check(seed: 81, trials: 2000) { mut tc =>
+        let result = property(seed: 81, trials: 2000) { mut tc =>
             let y = tc.integer(-2500, 4500)?
             let m = tc.unsigned(1, 12)?
             let d = tc.unsigned(1, 31)?
@@ -44,13 +44,13 @@ test "civil day numbers match counting days one year at a time" {
                 && std.time.is_leap(y.to_i32()) == leap(y)
                 && std.time.days_in_month(y.to_i32(), std.time.Month(m.to_u8())).to_u64() == month_len(y, m))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "civil conversions round trip across all i32 years" {
     provide { Engine } {
-        let result = check(seed: 82, trials: 3000) { mut tc =>
+        let result = property(seed: 82, trials: 3000) { mut tc =>
             let y = tc.integer(std.i32.MIN.to_i64(), std.i32.MAX.to_i64())?
             let m = tc.unsigned(1, 12)?
             let d = tc.unsigned(1, month_len(y, m))?
@@ -60,13 +60,13 @@ test "civil conversions round trip across all i32 years" {
             let step_ok = match next { .Some(nd) => std.time.days_from_civil(nd) == n + 1, .None => true }
             .Some(same_date(std.time.civil_from_days(n), y, m, d) && step_ok)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "add_months clamps the day to the target month" {
     provide { Engine } {
-        let result = check(seed: 83, trials: 3000) { mut tc =>
+        let result = property(seed: 83, trials: 3000) { mut tc =>
             let y = tc.integer(-3000, 3000)?
             let m = tc.unsigned(1, 12)?
             let d = tc.unsigned(1, month_len(y, m))?
@@ -80,7 +80,7 @@ test "add_months clamps the day to the target month" {
             let gd = std.time.add_days(date, k)
             .Some(same_date(got, ty, tm, td) && std.time.days_from_civil(gd) == std.time.days_from_civil(date) + k)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
@@ -92,7 +92,7 @@ priv fn pad(x: u64, w: u64) -> str {
 
 test "RFC 3339 parsing matches the civil arithmetic and formatting round trips" {
     provide { Engine } {
-        let result = check(seed: 84, trials: 3000) { mut tc =>
+        let result = property(seed: 84, trials: 3000) { mut tc =>
             let y = tc.integer(1678, 2261)?
             let m = tc.unsigned(1, 12)?
             let d = tc.unsigned(1, month_len(y, m))?
@@ -124,13 +124,13 @@ test "RFC 3339 parsing matches the civil arithmetic and formatting round trips" 
             let again = try std.time.parse_rfc3339(std.time.format_rfc3339(ts))
             .Some(ts.ns == want && again is .Ok(t2) && t2.ns == want)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "format_rfc3339 prints the shortest exact UTC text" {
     provide { Engine } {
-        let result = check(seed: 85, trials: 3000) { mut tc =>
+        let result = property(seed: 85, trials: 3000) { mut tc =>
             let ns = tc.integer(std.i64.MIN, std.i64.MAX)?
             let secs = ns / 1000000000
             let r = ns % 1000000000
@@ -149,13 +149,13 @@ test "format_rfc3339 prints the shortest exact UTC text" {
             want.push("Z")
             .Some(std.time.format_rfc3339(std.time.Timestamp { ns }) == want)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "UUID text round trips in either case and after() is the next id" {
     provide { Engine } {
-        let result = check(seed: 86, trials: 3000) { mut tc =>
+        let result = property(seed: 86, trials: 3000) { mut tc =>
             let hi = tc.unsigned(0, std.u64.MAX)?
             let lo = tc.unsigned(0, std.u64.MAX)?
             let u = std.Uuid { hi, lo }
@@ -165,13 +165,13 @@ test "UUID text round trips in either case and after() is the next id" {
             let up = std.Uuid.parse(std.text.ascii_upper_str(t)) ?? std.Uuid.nil()
             .Some(t == want && back == u && up == u)
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
 test "UTF-16 and WTF-8 conversions are lossless and agree on well-formed text" {
     provide { Engine } {
-        let result = check(seed: 87, trials: 3000) { mut tc =>
+        let result = property(seed: 87, trials: 3000) { mut tc =>
             let n = tc.integer(0, 40)?
             let units: Vec<u16> = []
             for _ in 0..n.to_u64() {
@@ -215,7 +215,7 @@ test "UTF-16 and WTF-8 conversions are lossless and agree on well-formed text" {
                 && round.len() == units.len() && same_u16(round, units) && same_bytes(chunked, wtf)
                 && (first_bad != std.u64.MAX || (back16.len() == units.len() && ok16)))
         }
-        assert diagnostic(result) == ""
+        assert result is .Passed
     }
 }
 
