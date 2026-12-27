@@ -64,12 +64,6 @@ priv fn ref_lossy(bs: [u8]) -> Lossy {
     Lossy { out, first_bad: bad }
 }
 
-priv fn same_bytes(a: [u8], b: [u8]) -> bool {
-    if a.len != b.len { return false }
-    for i in 0..a.len { if a[i] != b[i] { return false } }
-    true
-}
-
 priv fn strict_at(bs: [u8]) -> u64 {
     try { let _ = std.text.from_utf8_slice(bs)?; std.u64.MAX } catch { std.Malformed { at } => at }
 }
@@ -121,24 +115,10 @@ test "scalars re-encode to the same text and boundaries match the bytes" {
     }
 }
 
-priv const PIECES: [str; 16] = ["a", "b", "ab", "ba", "aa", "é", "€", "𝄞", "\r", "\n", " ", "\t", "\u{b}", "\u{c}", "A", "z"]
-
-priv fn draw_small(mut tc: Case, max: i64) -> Option<str> needs { Engine } {
-    let s = ""
-    let n = tc.integer(0, max)?
-    for _ in 0..n.to_u64() { s.push(PIECES[tc.unsigned(0, 15)?]) }
-    .Some(s)
-}
-
-priv fn at_matches(s: str, i: u64, needle: str) -> bool {
-    if i > s.len() || s.len() - i < needle.len() { return false }
-    for k in 0..needle.len() { if s.byte(i + k) != needle.byte(k) { return false } }
-    true
-}
-
-priv fn naive_find(s: str, needle: str, from: u64) -> u64 {
+/// The first `needle` lying wholly inside bytes `from..to` of `s`.
+priv fn naive_find_in(s: str, needle: str, from: u64, to: u64) -> u64 {
     let i = from
-    while i + needle.len() <= s.len() {
+    while i + needle.len() <= to {
         if at_matches(s, i, needle) { return i }
         i += 1
     }
@@ -194,8 +174,12 @@ test "search agrees with a naive byte scan" {
         let result = property(seed: 24, trials: 3000) { mut tc =>
             let s = draw_small(mut tc, 30)?
             let needle = draw_small(mut tc, 3)?
-            if needle == "" { return .None }
             let from = tc.unsigned(0, s.len() + 2)?
+            let lo = std.num.min(from, s.len())
+            let to = tc.unsigned(lo, s.len())?
+            let sub = std.text.find_sub_in(s, lo, to, needle) ?? std.u64.MAX
+            // Documented: an empty needle counts 0 times and find_sub_in finds it at `from`.
+            if needle == "" { return .Some(std.text.count(s, needle) == 0 && sub == lo) }
             let first = naive_find(s, needle, 0)
             let last = naive_rfind(s, needle)
             .Some((s.find_from(needle, from) ?? std.u64.MAX) == naive_find(s, needle, from)
@@ -205,8 +189,7 @@ test "search agrees with a naive byte scan" {
                 && s.starts_with(needle) == at_matches(s, 0, needle)
                 && s.ends_with(needle) == (needle.len() <= s.len() && at_matches(s, s.len() - needle.len(), needle))
                 && std.text.count(s, needle) == naive_split(s, needle).len() - 1
-                && (std.text.find_sub_in(s, std.num.min(from, s.len()), s.len(), needle) ?? std.u64.MAX)
-                    == naive_find(s[0..s.len()], needle, std.num.min(from, s.len())))
+                && sub == naive_find_in(s, needle, lo, to))
         }
         assert result is .Passed
     }
@@ -217,9 +200,15 @@ test "split, splitn, replace and join agree with naive versions" {
         let result = property(seed: 25, trials: 3000) { mut tc =>
             let s = draw_small(mut tc, 30)?
             let sep = draw_small(mut tc, 3)?
-            if sep == "" { return .None }
             let to = draw_small(mut tc, 3)?
             let n = tc.unsigned(0, 6)?
+            if sep == "" {
+                // Documented: an empty separator leaves `s` whole, and replace returns `s`.
+                let whole = s.split(sep)
+                let whole_n = std.text.splitn(s, sep, n)
+                return .Some(whole.len() == 1 && whole[0] == s && s.replace(sep, to) == s
+                    && whole_n.len() == std.num.min(n, 1) && (n == 0 || whole_n[0] == s))
+            }
             let parts = naive_split(s, sep)
             let want_n: Vec<str> = []
             if n > 0 {
@@ -329,6 +318,16 @@ test "damerau_levenshtein matches the full OSA matrix within the cap" {
     }
 }
 
+priv fn ref_lower(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+priv fn ref_upper(b: u8) -> u8 { if b >= 97 && b <= 122 { b - 32 } else { b } }
+
+/// `s` with ASCII letters lowered byte by byte, other bytes kept.
+priv fn ref_lower_str(s: str) -> str {
+    let bs = std.bytes.of_str(s)
+    for i in 0..bs.len() { bs[i] = ref_lower(bs[i]) }
+    std.text.from_utf8(bs) ?? ""
+}
+
 test "case folding helpers agree with per-byte ASCII folding" {
     provide { Engine } {
         let result = property(seed: 29, trials: 3000) { mut tc =>
@@ -338,13 +337,13 @@ test "case folding helpers agree with per-byte ASCII folding" {
             let up = std.text.ascii_upper_str(s)
             let ok = lo.len() == s.len() && up.len() == s.len()
             for i in 0..s.len() {
-                ok = ok && lo.byte(i) == std.text.ascii_lower(s.byte(i)) && up.byte(i) == std.text.ascii_upper(s.byte(i))
+                ok = ok && lo.byte(i) == ref_lower(s.byte(i)) && up.byte(i) == ref_upper(s.byte(i))
             }
             let needle = draw_small(mut tc, 3)?
             if needle == "" { return .Some(ok) }
             let from = tc.unsigned(0, s.len())?
-            .Some(ok && std.text.eq_ignore_ascii_case(s, t) == (lo == std.text.ascii_lower_str(t))
-                && (std.text.find_fold_from(s, needle, from) ?? std.u64.MAX) == naive_find(lo, std.text.ascii_lower_str(needle), from))
+            .Some(ok && std.text.eq_ignore_ascii_case(s, t) == (ref_lower_str(s) == ref_lower_str(t))
+                && (std.text.find_fold_from(s, needle, from) ?? std.u64.MAX) == naive_find(ref_lower_str(s), ref_lower_str(needle), from))
         }
         assert result is .Passed
     }

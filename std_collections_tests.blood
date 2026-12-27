@@ -11,7 +11,7 @@ priv fn draw_key_space(mut tc: Case) -> Option<i64> needs { Engine } {
     .Some(if tc.boolean()? { tc.integer(1, 12)? } else { tc.integer(1, 2000)? })
 }
 
-test "Map matches an insertion-ordered model" {
+test "Map matches a model of its documented entry order" {
     provide { Engine } {
         let result = property(seed: 31, trials: 600) { mut tc =>
             let space = draw_key_space(mut tc)?
@@ -19,7 +19,6 @@ test "Map matches an insertion-ordered model" {
             let m: Map<i64, i64> = Map.new()
             let keys: Vec<i64> = []
             let vals: Vec<i64> = []
-            let plain_removed = false
             let ok = true
             for step in 0..ops.to_u64() {
                 let op = tc.integer(0, 9)?
@@ -37,12 +36,15 @@ test "Map matches an insertion-ordered model" {
                         let _ = vals.remove(at) ?? 0
                     }
                 } else if op == 8 {
+                    // Documented: the last entry moves into the hole.
                     let got = m.remove(k)
-                    plain_removed = true
                     if at == std.u64.MAX { ok = ok && got.is_none() } else {
                         ok = ok && got == .Some(vals[at])
-                        let _ = keys.remove(at) ?? 0
-                        let _ = vals.remove(at) ?? 0
+                        let last = keys.len() - 1
+                        keys[at] = keys[last]
+                        vals[at] = vals[last]
+                        let _ = keys.pop() ?? 0
+                        let _ = vals.pop() ?? 0
                     }
                 } else {
                     let want: Option<i64> = if at == std.u64.MAX { .None } else { .Some(vals[at]) }
@@ -51,11 +53,9 @@ test "Map matches an insertion-ordered model" {
                 ok = ok && m.len() == keys.len()
             }
             for i in 0..keys.len() { ok = ok && m.lookup(keys[i]) == .Some(vals[i]) }
-            if !plain_removed {
-                let kv = m.keys_view()
-                ok = ok && kv.len == keys.len()
-                for i in 0..keys.len() { ok = ok && kv[i] == keys[i] }
-            }
+            let kv = m.keys_view()
+            ok = ok && kv.len == keys.len()
+            for i in 0..keys.len() { ok = ok && kv[i] == keys[i] }
             .Some(ok)
         }
         assert result is .Passed
@@ -158,6 +158,10 @@ priv fn sorted_copy(xs: Vec<i64>) -> Vec<i64> {
     out
 }
 
+priv fn bound_of(kind: i64, x: i64) -> std.Bound<i64> {
+    if kind == 0 { .Unbounded } else if kind == 1 { .Included { value: x } } else { .Excluded { value: x } }
+}
+
 test "BTreeMap and BTreeSet match a sorted model" {
     provide { Engine } {
         let result = property(seed: 34, trials: 500) { mut tc =>
@@ -194,13 +198,32 @@ test "BTreeMap and BTreeSet match a sorted model" {
             ok = ok && all.len() == sorted.len()
             for i in 0..sorted.len() { ok = ok && all[i] == sorted[i] }
             for i in 0..keys.len() { ok = ok && m.get_cloned(keys[i]) == .Some(vals[i]) && m.contains(keys[i]) }
+            // The map iterates its entries in key order.
+            let entries = m.entries_cloned()
+            ok = ok && entries.len() == sorted.len()
+            for i in 0..std.num.min(entries.len(), sorted.len()) {
+                let (k, v) = entries[i]
+                ok = ok && k == sorted[i] && v == vals[model_index(keys, k)]
+            }
+            // Ranges with every kind of bound on each side.
             let lo = tc.integer(-1, space + 1)?
             let hi = tc.integer(-1, space + 1)?
+            let lo_kind = tc.integer(0, 2)?
+            let hi_kind = tc.integer(0, 2)?
             let want: Vec<i64> = []
-            for x in sorted { if x >= lo && x < hi { want.push(x) } }
-            let got = set.range_cloned(.Included { value: lo }, .Excluded { value: hi })
-            ok = ok && got.len() == want.len()
-            for i in 0..want.len() { ok = ok && got[i] == want[i] }
+            for x in sorted {
+                let above = lo_kind == 0 || (lo_kind == 1 && x >= lo) || (lo_kind == 2 && x > lo)
+                let below = hi_kind == 0 || (hi_kind == 1 && x <= hi) || (hi_kind == 2 && x < hi)
+                if above && below { want.push(x) }
+            }
+            let got = set.range_cloned(bound_of(lo_kind, lo), bound_of(hi_kind, hi))
+            let got_m = m.range_cloned(bound_of(lo_kind, lo), bound_of(hi_kind, hi))
+            ok = ok && got.len() == want.len() && got_m.len() == want.len()
+            for i in 0..std.num.min(got.len(), want.len()) { ok = ok && got[i] == want[i] }
+            for i in 0..std.num.min(got_m.len(), want.len()) {
+                let (k, v) = got_m[i]
+                ok = ok && k == want[i] && v == vals[model_index(keys, k)]
+            }
             if sorted.len() > 0 {
                 ok = ok && set.first_cloned() == .Some(sorted[0]) && set.last_cloned() == .Some(sorted[sorted.len() - 1])
             }

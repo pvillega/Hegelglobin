@@ -36,28 +36,115 @@ priv fn ref_adler32(bs: [u8]) -> u32 {
     ((b << 16) | a).to_u32()
 }
 
-test "deflate, zlib and gzip round trip at every level" {
+/// CRC-32 (IEEE, reflected, polynomial 0xEDB88320), one bit at a time.
+priv fn ref_crc32(bs: [u8]) -> u32 {
+    let c = 0xffff_ffffu64
+    for i in 0..bs.len {
+        c = c ^ bs[i].to_u64()
+        for _ in 0..8 { c = if (c & 1) == 1 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 } }
+    }
+    (c ^ 0xffff_ffff).to_u32()
+}
+
+priv fn le32(bs: [u8], at: u64) -> u64 {
+    bs[at].to_u64() | (bs[at + 1].to_u64() << 8) | (bs[at + 2].to_u64() << 16) | (bs[at + 3].to_u64() << 24)
+}
+
+priv fn be32(bs: [u8], at: u64) -> u64 {
+    (bs[at].to_u64() << 24) | (bs[at + 1].to_u64() << 16) | (bs[at + 2].to_u64() << 8) | bs[at + 3].to_u64()
+}
+
+test "deflate, zlib and gzip round trip at every level with RFC framing" {
     provide { Engine } {
         let result = property(seed: 71, trials: 300) { mut tc =>
             let data = draw_corpus(mut tc)?
             let level = tc.unsigned(0, 9)?.to_u8()
             let opts = std.compress.deflate.Options { max_out: data.len() }
-            let raw = std.compress.deflate.inflate(std.compress.deflate.deflate_level(data, level), opts) ?? [1]
-            let z = std.compress.deflate.inflate_zlib(std.compress.deflate.deflate_zlib_level(data, level), opts) ?? [1]
-            let g = std.compress.gzip.decompress(std.compress.gzip.compress_level(data, level), data.len()) ?? [1]
-            let d = std.compress.deflate.inflate(std.compress.deflate.deflate(data), opts) ?? [1]
-            .Some(same_bytes(raw, data) && same_bytes(z, data) && same_bytes(g, data) && same_bytes(d, data)
-                && std.compress.deflate.adler32(data) == ref_adler32(data))
+            let zs = std.compress.deflate.deflate_zlib_level(data, level)
+            let gz = std.compress.gzip.compress_level(data, level)
+            let raw = try std.compress.deflate.inflate(std.compress.deflate.deflate_level(data, level), opts)
+            let z = try std.compress.deflate.inflate_zlib(zs, opts)
+            let g = try std.compress.gzip.decompress(gz, data.len())
+            let d = try std.compress.deflate.inflate(std.compress.deflate.deflate(data), opts)
+            // RFC 1950: CMF/FLG divisible by 31 and a big-endian Adler-32 trailer.
+            let zlib_frame = zs.len() >= 6 && (zs[0].to_u64() * 256 + zs[1].to_u64()) % 31 == 0 && (zs[0] & 15) == 8
+                && be32(zs, zs.len() - 4) == ref_adler32(data).to_u64()
+            // RFC 1952: magic, deflate method, and a little-endian CRC-32 and size trailer.
+            let gzip_frame = gz.len() >= 18 && gz[0] == 0x1f && gz[1] == 0x8b && gz[2] == 8
+                && le32(gz, gz.len() - 8) == ref_crc32(data).to_u64() && le32(gz, gz.len() - 4) == data.len() % 0x1_0000_0000
+            .Some(raw is .Ok(a) && same_bytes(a, data) && z is .Ok(b) && same_bytes(b, data)
+                && g is .Ok(c) && same_bytes(c, data) && d is .Ok(e) && same_bytes(e, data)
+                && zlib_frame && gzip_frame && std.compress.deflate.adler32(data) == ref_adler32(data))
         }
         assert result is .Passed
     }
+}
+
+priv const KAT_ALPHA: str = "eeeeeeetttttaaaaooooiiiinnnnsssshhhrrrddlluc   \n"
+
+/// The 600 bytes Python's zlib 1.2.13 compressed for the streams below: letters picked by a
+/// 64-bit LCG (Knuth's MMIX constants), seeded with 1.
+@overflow(wrap)
+priv fn kat_data() -> Vec<u8> {
+    let out: Vec<u8> = []
+    let x = 1u64
+    for _ in 0..600 {
+        x = x * 6364136223846793005 + 1442695040888963407
+        out.push(KAT_ALPHA.byte((x >> 33) % KAT_ALPHA.len()))
+    }
+    out
+}
+
+// Python zlib.compressobj(level 6, wbits -15, strategy Z_FIXED) of kat_data().
+priv const KAT_FIXED: str = "4b29494c2d2dcacb2c29c9cb484ccd2b2ee14acd4c4e4ccc57c828cac8c8e7028a25969696142772a5e6e528641665726594e628642496a4e4976496a426a69670e5e7e597e42be42b6482f9a97925a9191925a9250a29398929f9a9a94579a940f1bce2c4ccd4628592d4d49c8c9cbca21ca050496a7e46465e666a6691426a624a625e4962716a716a11501d5786427e715e6a8e425e7e8a424e7e664a7e695e4e71694e4e46624a26c8c0d454a0fb3280a667020dca2f2acac900baa8542135b5382f25b524bf24b5384321333f313523353107c42f01da5fa250949c02e495e4e4e5e7a7942402dd5f945c5c92aa509298589a599c087458be425e6a31d02b45459940f38081a150520c144c2d01da58940fb4ae44213f83ab44a104c84a2e492906da9552cc9598529c9a0f0c9f4ca041a92519a9405b53b93233f212f3f38bf2528af3812a33f380de4801fa1718162519c9c040cd28294acd4c2c023aac242f2503e8d4c4e2bc446088666428a466661617a5240263a208e8e87c85d28cd4a2d4a2ccfc9ce49254ae12a07c7249b1427e6671727e6a5189426a0ad09340538071a800b41fe844a0e63c2ea0bb81819e910a74477e4e694e1e3086806eca00462128487212815e4f4d292ace48c94ccc01392207e8cefc44a08b324111c395c9c595930cb4a524450118aa409767a60023b304182b89c0300799995354c255920374199742495e493130f9946402e331a3b824a318e8996200"
+// Python zlib.compressobj(level 9, wbits -15 (dynamic Huffman)) of kat_data().
+priv const KAT_DYNAMIC: str = "1d92418ec5300843f7390557430d1248082470ee3ffeb36b686a3fec5ea8bda900cad56a712c3ed5161ff73e9ce97b583d56293171fca5b8e23602a686d3d5686989ffb315cc1d06b9a9b7cda68cf35a0d5b81597ad62447b076afb01831bd5ad0b5b5e1bde3d25b96527d253b6ebfca7d99ae377e8266e473aa07857a269d444fccb6aea161eb12ade6a6f93b83fe90f92e4fc8eabe50f2cfb73081ea8b5582b5942d579909ea310cc17268a0e334ed20ed07023e7db84bafbb47ef5a339fa090c18dae76c24bbba7ee366f46718dcb7d9905fc63a88eb1d02118ea3a51754b99a8bb58c4ce553631846e796e63139d1fec80ef3fac74ecd73610bb5c922aec50e84f447e5c87dc0cdd8d1c9d2f8b0d91c959e12f9254ae6e77d66f68fe20929cad248a5f3127cec98f2eb8c254491e976582ad2833ff69e6e02049760485e5ef83608fbef0e532fb07"
+// Python zlib.compressobj(level 6, wbits 15) of kat_data().
+priv const KAT_ZLIB: str = "789c1d92418ec5300843f7390557430d1248082470ee3ffeb36b686a3fec5ea8bda900cad56a712c3ed5161ff73e9ce97b583d56293171fca5b8e23602a686d3d5686989ffb315cc1d06b9a9b7cda68cf35a0d5b81597ad62447b076afb01831bd5ad0b5b5e1bde3d25b96527d253b6ebfca7d99ae377e8266e473aa07857a269d444fccb6aea161eb12ade6a6f93b83fe90f92e4fc8eabe50f2cfb73081ea8b5582b5942d579909ea310cc17268a0e334ed20ed07023e7db84bafbb47ef5a339fa090c18dae76c24bbba7ee366f46718dcb7d9905fc63a88eb1d02118ea3a51754b99a8bb58c4ce553631846e796e63139d1fec80ef3fac74ecd73610bb5c922aec50e84f447e5c87dc0cdd8d1c9d2f8b0d91c959e12f9254ae6e77d66f68fe20929cad248a5f3127cec98f2eb8c254491e976582ad2833ff69e6e02049760485e5ef83608fbef0e532fb07c826e898"
+// Python zlib.compressobj(level 6, wbits 31) of kat_data().
+priv const KAT_GZIP: str = "1f8b08000000000000031d92418ec5300843f7390557430d1248082470ee3ffeb36b686a3fec5ea8bda900cad56a712c3ed5161ff73e9ce97b583d56293171fca5b8e23602a686d3d5686989ffb315cc1d06b9a9b7cda68cf35a0d5b81597ad62447b076afb01831bd5ad0b5b5e1bde3d25b96527d253b6ebfca7d99ae377e8266e473aa07857a269d444fccb6aea161eb12ade6a6f93b83fe90f92e4fc8eabe50f2cfb73081ea8b5582b5942d579909ea310cc17268a0e334ed20ed07023e7db84bafbb47ef5a339fa090c18dae76c24bbba7ee366f46718dcb7d9905fc63a88eb1d02118ea3a51754b99a8bb58c4ce553631846e796e63139d1fec80ef3fac74ecd73610bb5c922aec50e84f447e5c87dc0cdd8d1c9d2f8b0d91c959e12f9254ae6e77d66f68fe20929cad248a5f3127cec98f2eb8c254491e976582ad2833ff69e6e02049760485e5ef83608fbef0e532fb07b81c9c2b58020000"
+
+/// `data` as RFC 1951 stored blocks of at most `size` bytes each, built by hand.
+priv fn stored_blocks(data: [u8], size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at = 0u64
+    loop {
+        let n = std.num.min(size, data.len - at)
+        let last = at + n == data.len
+        out.push(if last { 1 } else { 0 })
+        out.push((n & 255).to_u8()); out.push((n >> 8).to_u8())
+        out.push(((n ^ 0xffff) & 255).to_u8()); out.push(((n ^ 0xffff) >> 8).to_u8())
+        for i in at..at + n { out.push(data[i]) }
+        at += n
+        if last { break }
+    }
+    out
+}
+
+test "inflate decodes streams from an independent encoder" {
+    let data = kat_data()
+    assert data.len() == 600
+    let opts = std.compress.deflate.Options { max_out: 600 }
+    let fixed = std.compress.deflate.inflate(std.text.from_hex(KAT_FIXED) ?? [], opts) ?? []
+    assert same_bytes(fixed, data)
+    let dynamic = std.compress.deflate.inflate(std.text.from_hex(KAT_DYNAMIC) ?? [], opts) ?? []
+    assert same_bytes(dynamic, data)
+    let z = std.compress.deflate.inflate_zlib(std.text.from_hex(KAT_ZLIB) ?? [], opts) ?? []
+    assert same_bytes(z, data)
+    let g = std.compress.gzip.decompress(std.text.from_hex(KAT_GZIP) ?? [], 600) ?? []
+    assert same_bytes(g, data)
+    let one = std.compress.deflate.inflate(stored_blocks(data, 65535), opts) ?? []
+    assert same_bytes(one, data)
+    let many = std.compress.deflate.inflate(stored_blocks(data, 77), opts) ?? []
+    assert same_bytes(many, data)
+    assert ref_crc32(data).to_u64() == 731651256
 }
 
 test "zstd round trips whole and through chunked streaming" {
     provide { Engine } {
         let result = property(seed: 72, trials: 300) { mut tc =>
             let data = draw_corpus(mut tc)?
-            let whole = std.compress.zstd.decompress(std.compress.zstd.compress(data), data.len()) ?? [1]
+            let whole = try std.compress.zstd.decompress(std.compress.zstd.compress(data), data.len())
             // Stream the input through the encoder in random chunks.
             let e = std.compress.zstd.Encoder.new()
             let framed: Vec<u8> = []
@@ -70,7 +157,7 @@ test "zstd round trips whole and through chunked streaming" {
             }
             let fin = try e.finish(mut framed)
             if fin.is_err() { return .Some(false) }
-            let streamed = std.compress.zstd.decompress(framed, data.len()) ?? [1]
+            let streamed = try std.compress.zstd.decompress(framed, data.len())
             // Feed the frame to the decoder in random chunks too.
             let d = std.compress.zstd.Decoder.new()
             let got: Vec<u8> = []
@@ -83,7 +170,7 @@ test "zstd round trips whole and through chunked streaming" {
                 pos += n
             }
             let done = try d.finish(mut got)
-            .Some(ok && done.is_ok() && same_bytes(whole, data) && same_bytes(streamed, data) && same_bytes(got, data))
+            .Some(ok && done.is_ok() && whole is .Ok(w) && same_bytes(w, data) && streamed is .Ok(t) && same_bytes(t, data) && same_bytes(got, data))
         }
         assert result is .Passed
     }
@@ -110,3 +197,4 @@ test "gzip streaming decoder matches one-shot decoding across chunk splits" {
         assert result is .Passed
     }
 }
+

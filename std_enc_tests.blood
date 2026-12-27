@@ -35,6 +35,11 @@ priv fn ref_encode(bs: [u8], table: str, bits: u64, pad: bool) -> str {
     out
 }
 
+/// Whether a decoder succeeded with exactly `want`.
+priv fn decodes_to(r: Result<Vec<u8>, std.Malformed>, want: [u8]) -> bool {
+    r is .Ok(v) && same_bytes(v, want)
+}
+
 priv fn b64_of(i: u64) -> std.enc.Base64 {
     match i { 0 => .Standard, 1 => .StandardNoPad, 2 => .Url, _ => .UrlNoPad }
 }
@@ -73,13 +78,13 @@ test "base64 encodes like the RFC bit string and strict decoding accepts only ca
             let pad = ai % 2 == 0
             let want = ref_encode(bs, table, 6, pad)
             let enc = std.enc.base64_str(bs, alph)
-            let dec = std.enc.base64_decode_vec(std.bytes.of_str(enc), alph) ?? []
+            let dec = try std.enc.base64_decode_vec(std.bytes.of_str(enc), alph)
             let m = mutate(mut tc, enc, "AQgw/+_-=9 \n")?
             let strict = try std.enc.base64_decode_vec(std.bytes.of_str(m), alph)
             let canon = match strict { .Ok(v) => ref_encode(v, table, 6, pad) == m, .Err(_) => true }
             let lenient = try std.enc.base64_decode_vec_with(std.bytes.of_str(m), alph, .Lenient)
             let agree = match strict { .Ok(v) => lenient is .Ok(w) && same_bytes(v, w), .Err(_) => true }
-            .Some(enc == want && std.enc.base64_encoded_len(bs.len(), alph) == want.len() && same_bytes(dec, bs) && canon && agree)
+            .Some(enc == want && std.enc.base64_encoded_len(bs.len(), alph) == want.len() && dec is .Ok(d) && same_bytes(d, bs) && canon && agree)
         }
         assert result is .Passed
     }
@@ -95,11 +100,11 @@ test "base32 encodes like the RFC bit string and strict decoding accepts only ca
             let pad = ai % 2 == 0
             let want = ref_encode(bs, table, 5, pad)
             let enc = std.enc.base32_str(bs, alph)
-            let dec = std.enc.base32_decode_vec(std.bytes.of_str(enc), alph) ?? []
+            let dec = try std.enc.base32_decode_vec(std.bytes.of_str(enc), alph)
             let m = mutate(mut tc, enc, "AQ27V0a=8 ")?
             let strict = try std.enc.base32_decode_vec(std.bytes.of_str(m), alph)
-            let canon = match strict { .Ok(v) => ref_encode(v, table, 5, pad) == std.text.ascii_upper_str(m), .Err(_) => true }
-            .Some(enc == want && std.enc.base32_encoded_len(bs.len(), alph) == want.len() && same_bytes(dec, bs) && canon)
+            let canon = match strict { .Ok(v) => ref_encode(v, table, 5, pad) == m, .Err(_) => true }
+            .Some(enc == want && std.enc.base32_encoded_len(bs.len(), alph) == want.len() && dec is .Ok(d) && same_bytes(d, bs) && canon)
         }
         assert result is .Passed
     }
@@ -118,15 +123,15 @@ test "hex encodes each byte as two digits and decodes either case" {
             let canon = match r { .Ok(v) => std.enc.hex_str(v) == std.text.ascii_lower_str(m), .Err(_) => true }
             let all_hex = m.len() % 2 == 0
             for i in 0..m.len() { all_hex = all_hex && std.text.is_ascii_hexdigit(m.byte(i)) }
-            .Some(enc == want && up == std.text.ascii_upper_str(want) && same_bytes(std.enc.hex_decode_vec(enc) ?? [], bs)
-                && same_bytes(std.enc.hex_decode_vec(up) ?? [], bs) && canon && r.is_ok() == all_hex
-                && same_bytes(std.text.from_hex(enc) ?? [], bs) && std.text.to_hex(bs) == want)
+            .Some(enc == want && up == std.text.ascii_upper_str(want) && decodes_to(try std.enc.hex_decode_vec(enc), bs)
+                && decodes_to(try std.enc.hex_decode_vec(up), bs) && canon && r.is_ok() == all_hex
+                && decodes_to(try std.text.from_hex(enc), bs) && std.text.to_hex(bs) == want)
         }
         assert result is .Passed
     }
 }
 
-priv fn kept(b: u8, set: u64) -> bool {
+priv fn percent_kept(b: u8, set: u64) -> bool {
     if std.text.is_ascii_alnum(b) || b == 45 || b == 46 || b == 95 { return true }
     let extra = match set {
         0 => "~",
@@ -151,13 +156,13 @@ test "percent encoding escapes exactly the bytes outside each set and decodes ba
             for i in 0..s.len() {
                 let b = s.byte(i)
                 if si == 3 && b == 32 { want.push("+") }
-                else if b < 128 && kept(b, si) { std.text.push_byte(mut want, b) }
+                else if b < 128 && percent_kept(b, si) { std.text.push_byte(mut want, b) }
                 else { want.push("%"); want.push(std.text.fmt_hex_u64_upper(b.to_u64(), 2)) }
             }
             let got = ""
             std.enc.push_percent(mut got, s, pset(si))
-            let back = if si == 3 { std.enc.percent_decode_form_bytes(std.bytes.of_str(got)) ?? [] } else { std.enc.percent_decode_bytes(std.bytes.of_str(got)) ?? [] }
-            .Some(std.text.ascii_upper_str(got) == std.text.ascii_upper_str(want) && same_bytes(back, std.bytes.of_str(s)))
+            let back = if si == 3 { try std.enc.percent_decode_form_bytes(std.bytes.of_str(got)) } else { try std.enc.percent_decode_bytes(std.bytes.of_str(got)) }
+            .Some(got == want && back is .Ok(v) && same_bytes(v, std.bytes.of_str(s)))
         }
         assert result is .Passed
     }

@@ -1,0 +1,244 @@
+namespace hegelglobin
+
+// Helpers shared by the std_*_tests.blood properties.
+
+priv const DIGITS: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+// Bytes next to the digit ranges, where SWAR range tricks go wrong.
+priv const JUNK: str = "/:@[`{GgZz+- _.\t\n"
+
+priv fn digit_of(b: u8) -> u64 {
+    let x = b.to_u64()
+    if x >= 48 && x <= 57 { return x - 48 }
+    if x >= 97 && x <= 122 { return x - 87 }
+    if x >= 65 && x <= 90 { return x - 55 }
+    99
+}
+
+/// A numeral in `radix`: an optional sign, leading zeros, digits, and sometimes junk bytes.
+priv fn draw_numeral(mut tc: Case, radix: u64) -> Option<str> needs { Engine } {
+    let s = ""
+    let sign = tc.integer(0, 5)?
+    if sign == 1 { s.push("+") }
+    if sign == 2 { s.push("-") }
+    let zeros = tc.integer(0, 40)?
+    for _ in 0..zeros.to_u64() { s.push("0") }
+    let n = tc.integer(0, 24)?
+    for _ in 0..n.to_u64() {
+        if tc.integer(0, 15)? == 0 {
+            let j = tc.integer(0, (JUNK.len() - 1).to_i64())?.to_u64()
+            s.push(JUNK[j..j + 1])
+        } else {
+            let d = tc.integer(0, (radix - 1).to_i64())?.to_u64()
+            let c = DIGITS[d..d + 1]
+            if tc.boolean()? { s.push(std.text.ascii_upper_str(c)) } else { s.push(c) }
+        }
+    }
+    .Some(s)
+}
+
+/// What a correct parser must say: "ok:V", "ovf", "mal:AT", or "ovf|mal:AT" when the digits
+/// before the first bad byte already overflow (the docs leave that order open).
+priv fn ref_parse(s: str, radix: u64, signed: bool) -> str {
+    let n = s.len()
+    let i = 0u64
+    let neg = false
+    if n > 0 && (s.byte(0) == 43 || (signed && s.byte(0) == 45)) {
+        neg = s.byte(0) == 45
+        i = 1
+    }
+    if i == n { return "mal:${n}" }
+    let limit: u64 = if !signed { std.u64.MAX } else if neg { 9223372036854775808 } else { 9223372036854775807 }
+    let acc = 0u64
+    let ovf = false
+    for j in i..n {
+        let d = digit_of(s.byte(j))
+        if d >= radix { return if ovf { "ovf|mal:${j}" } else { "mal:${j}" } }
+        if !ovf {
+            if acc > (limit - d) / radix { ovf = true } else { acc = acc * radix + d }
+        }
+    }
+    if ovf { return "ovf" }
+    if signed && neg && acc > 0 {
+        if acc == 9223372036854775808 { return "ok:-9223372036854775808" }
+        return "ok:-${acc}"
+    }
+    "ok:${acc}"
+}
+
+priv struct Dec { digits: str, frac: u64 }
+
+priv fn mul_small(mut a: Vec<u64>, k: u64) {
+    let carry = 0u64
+    for i in 0..a.len() {
+        let v = a[i] * k + carry
+        a[i] = v % 1000000000
+        carry = v / 1000000000
+    }
+    while carry > 0 {
+        a.push(carry % 1000000000)
+        carry = carry / 1000000000
+    }
+}
+
+priv fn big_str(a: Vec<u64>) -> str {
+    let top = a.len()
+    while top > 1 && a[top - 1] == 0 { top -= 1 }
+    let s = ""
+    std.text.push_u64(mut s, a[top - 1])
+    let i = top - 1
+    while i > 0 {
+        i -= 1
+        std.text.push_u64_pad_start(mut s, a[i], 9, std.text.Char(48))
+    }
+    s
+}
+
+/// The exact value of `mant * 2^exp` as decimal digits with `frac` of them after the point.
+priv fn exact(mant: u64, exp: i64) -> Dec {
+    let a: Vec<u64> = []
+    a.push(mant % 1000000000)
+    a.push((mant / 1000000000) % 1000000000)
+    a.push(mant / 1000000000000000000)
+    if exp >= 0 {
+        for _ in 0..exp.to_u64() { mul_small(mut a, 2) }
+        return Dec { digits: big_str(a), frac: 0 }
+    }
+    let k = (0 - exp).to_u64()
+    for _ in 0..k { mul_small(mut a, 5) }
+    Dec { digits: big_str(a), frac: k }
+}
+
+priv fn zero_digits(n: u64) -> str {
+    let s = ""
+    for _ in 0..n { s.push("0") }
+    s
+}
+
+/// `d + 1` for a string of decimal digits.
+priv fn inc_digits(d: str) -> str {
+    let bs = std.bytes.of_str(d)
+    let i = bs.len()
+    while i > 0 {
+        i -= 1
+        if bs[i] == 57 { bs[i] = 48 } else { bs[i] = bs[i] + 1; return std.text.from_utf8(bs) ?? "" }
+    }
+    "1".concat(std.text.from_utf8(bs) ?? "")
+}
+
+/// `d - 1` for a string of decimal digits greater than zero.
+priv fn dec_digits(d: str) -> str {
+    let bs = std.bytes.of_str(d)
+    let i = bs.len()
+    while i > 0 {
+        i -= 1
+        if bs[i] == 48 { bs[i] = 57 } else { bs[i] = bs[i] - 1; return std.text.from_utf8(bs) ?? "" }
+    }
+    ""
+}
+
+priv fn strip_leading_zeros(d: str) -> str {
+    let i = 0u64
+    while i + 1 < d.len() && d.byte(i) == 48 { i += 1 }
+    d[i..d.len()].clone()
+}
+
+/// A finite f64 bit pattern: either any bits, or a value with a small exponent.
+priv fn draw_f64_bits(mut tc: Case) -> Option<u64> needs { Engine } {
+    let bits = if tc.boolean()? {
+        tc.unsigned(0, std.u64.MAX)?
+    } else {
+        let e = tc.unsigned(1000, 1100)?
+        (tc.unsigned(0, 1)? << 63) | (e << 52) | tc.unsigned(0, 0x000f_ffff_ffff_ffff)?
+    }
+    if (bits & 0x7ff0_0000_0000_0000) == 0x7ff0_0000_0000_0000 { return .None }
+    .Some(bits)
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
+}
+
+// The last five sit next to the ASCII letter ranges, where case folding goes wrong by one.
+priv const PIECES: [str; 21] = ["a", "b", "ab", "ba", "aa", "é", "€", "𝄞", "\r", "\n", " ", "\t", "\u{b}", "\u{c}", "A", "z", "@", "[", "`", "{", "Z"]
+
+priv fn draw_small(mut tc: Case, max: i64) -> Option<str> needs { Engine } {
+    let s = ""
+    let n = tc.integer(0, max)?
+    for _ in 0..n.to_u64() { s.push(PIECES[tc.unsigned(0, 20)?]) }
+    .Some(s)
+}
+
+priv fn at_matches(s: str, i: u64, needle: str) -> bool {
+    if i > s.len() || s.len() - i < needle.len() { return false }
+    for k in 0..needle.len() { if s.byte(i + k) != needle.byte(k) { return false } }
+    true
+}
+
+priv fn naive_find(s: str, needle: str, from: u64) -> u64 {
+    let i = from
+    while i + needle.len() <= s.len() {
+        if at_matches(s, i, needle) { return i }
+        i += 1
+    }
+    std.u64.MAX
+}
+
+priv fn add_small(mut a: Vec<u64>, k: u64) {
+    let carry = k
+    let i = 0u64
+    while carry > 0 {
+        if i == a.len() { a.push(0) }
+        let v = a[i] + carry % 1000000000
+        carry = carry / 1000000000 + v / 1000000000
+        a[i] = v % 1000000000
+        i += 1
+    }
+}
+
+/// `v` in base `radix`, lowercase digits.
+priv fn radix_digits(v: u64, radix: u64) -> str {
+    if v == 0 { return "0" }
+    let rev: Vec<u8> = []
+    let x = v
+    while x > 0 { rev.push(DIGITS.byte(x % radix)); x = x / radix }
+    let s = ""
+    let i = rev.len()
+    while i > 0 { i -= 1; std.text.push_byte(mut s, rev[i] & 127) }
+    s
+}
+
+/// The base-`radix` digit string `d` plus one.
+priv fn inc_radix(d: str, radix: u64) -> str {
+    let bs = std.bytes.of_str(d)
+    let i = bs.len()
+    while i > 0 {
+        i -= 1
+        let v = digit_of(bs[i])
+        if v + 1 < radix { bs[i] = DIGITS.byte(v + 1); return std.text.from_utf8(bs) ?? "" }
+        bs[i] = 48
+    }
+    "1".concat(std.text.from_utf8(bs) ?? "")
+}
+
+/// A numeral within three of u64.MAX, i64.MAX or 2^63 (the i64.MIN magnitude), with a random
+/// sign, leading zeros and letter case.
+priv fn draw_limit_numeral(mut tc: Case, radix: u64) -> Option<str> needs { Engine } {
+    let which = tc.integer(0, 2)?
+    let limit: u64 = if which == 0 { std.u64.MAX } else if which == 1 { 9223372036854775807 } else { 9223372036854775808 }
+    let delta = tc.integer(-3, 3)?
+    let digits = if delta <= 0 { radix_digits(limit - (0 - delta).to_u64(), radix) } else {
+        let d = radix_digits(limit, radix)
+        for _ in 0..delta.to_u64() { d = inc_radix(d, radix) }
+        d
+    }
+    let s = ""
+    let sign = tc.integer(0, 3)?
+    if sign == 1 { s.push("+") }
+    if sign >= 2 { s.push("-") }
+    for _ in 0..tc.integer(0, 3)?.to_u64() { s.push("0") }
+    s.push(if tc.boolean()? { std.text.ascii_upper_str(digits) } else { digits })
+    .Some(s)
+}

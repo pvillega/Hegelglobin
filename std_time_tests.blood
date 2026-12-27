@@ -1,9 +1,9 @@
 namespace hegelglobin
 
-priv fn leap(y: i64) -> bool { (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
+priv fn is_leap_year(y: i64) -> bool { (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
 
 priv fn month_len(y: i64, m: u64) -> u64 {
-    if m == 2 { return if leap(y) { 29 } else { 28 } }
+    if m == 2 { return if is_leap_year(y) { 29 } else { 28 } }
     if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
 }
 
@@ -11,9 +11,9 @@ priv fn month_len(y: i64, m: u64) -> u64 {
 priv fn naive_days(y: i64, m: u64, d: u64) -> i64 {
     let n: i64 = 0
     if y >= 1970 {
-        for yy in 1970..y { n += if leap(yy) { 366 } else { 365 } }
+        for yy in 1970..y { n += if is_leap_year(yy) { 366 } else { 365 } }
     } else {
-        for yy in y..1970 { n -= if leap(yy) { 366 } else { 365 } }
+        for yy in y..1970 { n -= if is_leap_year(yy) { 366 } else { 365 } }
     }
     for mm in 1..m { n += month_len(y, mm).to_i64() }
     n + d.to_i64() - 1
@@ -41,7 +41,7 @@ test "civil day numbers match counting days one year at a time" {
             let back = std.time.civil_from_days(n)
             .Some(std.time.days_from_civil(date) == n && same_date(back, y, m, d)
                 && std.time.weekday(date) == wd[(((n % 7) + 7 + 3) % 7).to_u64()]
-                && std.time.is_leap(y.to_i32()) == leap(y)
+                && std.time.is_leap(y.to_i32()) == is_leap_year(y)
                 && std.time.days_in_month(y.to_i32(), std.time.Month(m.to_u8())).to_u64() == month_len(y, m))
         }
         assert result is .Passed
@@ -84,16 +84,16 @@ test "add_months clamps the day to the target month" {
     }
 }
 
-priv fn pad(x: u64, w: u64) -> str {
+priv fn pad_u64(x: u64, w: u64) -> str {
     let s = ""
     std.text.push_u64_pad_start(mut s, x, w, std.text.Char(48))
     s
 }
 
-test "RFC 3339 parsing matches the civil arithmetic and formatting round trips" {
+test "RFC 3339 parsing matches the civil arithmetic, including leap seconds and range limits" {
     provide { Engine } {
         let result = property(seed: 84, trials: 3000) { mut tc =>
-            let y = tc.integer(1678, 2261)?
+            let y = tc.integer(1677, 2262)?
             let m = tc.unsigned(1, 12)?
             let d = tc.unsigned(1, month_len(y, m))?
             let h = tc.unsigned(0, 23)?
@@ -104,25 +104,56 @@ test "RFC 3339 parsing matches the civil arithmetic and formatting round trips" 
             for _ in 0..digits { std.text.push_u64(mut frac, tc.unsigned(0, 9)?) }
             let off_min = tc.integer(-1439, 1439)?
             let z = tc.integer(0, 2)?
-            let text = "${y}-${pad(m, 2)}-${pad(d, 2)}T${pad(h, 2)}:${pad(mi, 2)}:${pad(s, 2)}"
+            // Documented: a UTC month-end 23:59:60 leap second names the next second.
+            if z == 0 && tc.integer(0, 9)? == 0 { d = month_len(y, m); h = 23; mi = 59; s = 60 }
+            let text = "${y}-${pad_u64(m, 2)}-${pad_u64(d, 2)}T${pad_u64(h, 2)}:${pad_u64(mi, 2)}:${pad_u64(s, 2)}"
             if digits > 0 { text.push(".${frac}") }
             let off: i64 = 0
             if z == 0 { text.push("Z") } else {
                 off = off_min
                 let a = if off < 0 { (0 - off).to_u64() } else { off.to_u64() }
                 text.push(if off < 0 { "-" } else { "+" })
-                text.push("${pad(a / 60, 2)}:${pad(a % 60, 2)}")
+                text.push("${pad_u64(a / 60, 2)}:${pad_u64(a % 60, 2)}")
             }
             let nine = frac.concat("000000000")[0..9].clone()
             let nanos = std.num.parse_u64(nine) ?? 0
             let secs = naive_days(y, m, d) * 86400 + (h * 3600 + mi * 60 + s).to_i64() - off * 60
-            // The instant must fit in i64 nanoseconds; skip the edges.
-            if secs < -9223372036 || secs > 9223372035 { return .None }
-            let want = secs * 1000000000 + nanos.to_i64()
+            // Documented: an instant outside i64 nanoseconds fails at byte 0.
+            let fits = (secs > -9223372037 && secs < 9223372036)
+                || (secs == -9223372037 && nanos >= 145224192) || (secs == 9223372036 && nanos <= 854775807)
             let got = try std.time.parse_rfc3339(text)
+            if !fits { return .Some(got is .Err(e) && e.at == 0) }
+            let want = secs * 1000000000 + nanos.to_i64()
             let .Ok(ts) = got else { return .Some(false) }
             let again = try std.time.parse_rfc3339(std.time.format_rfc3339(ts))
             .Some(ts.ns == want && again is .Ok(t2) && t2.ns == want)
+        }
+        assert result is .Passed
+    }
+}
+
+test "RFC 3339 parsing rejects out-of-range fields" {
+    provide { Engine } {
+        let result = property(seed: 88, trials: 2000) { mut tc =>
+            let y = tc.integer(1970, 2100)?
+            let m = tc.unsigned(1, 12)?
+            let d = tc.unsigned(1, month_len(y, m))?
+            let h = tc.unsigned(0, 23)?
+            let mi = tc.unsigned(0, 59)?
+            let s = tc.unsigned(0, 58)?
+            let oh = tc.unsigned(0, 23)?
+            let bad = tc.integer(0, 6)?
+            if bad == 0 { m = if tc.boolean()? { 0 } else { 13 } }
+            if bad == 1 { d = if tc.boolean()? { 0 } else { month_len(y, m) + 1 } }
+            if bad == 2 { h = 24 }
+            if bad == 3 { mi = 60 }
+            if bad == 4 { s = 61 }
+            if bad == 5 { oh = 24 }
+            if bad == 6 { s = 60; oh = 0 }
+            let text = "${y}-${pad_u64(m, 2)}-${pad_u64(d, 2)}T${pad_u64(h, 2)}:${pad_u64(mi, 2)}:${pad_u64(s, 2)}+${pad_u64(oh, 2)}:00"
+            // A UTC leap second is only valid at 23:59.
+            if bad == 6 && h == 23 && mi == 59 { return .None }
+            .Some((try std.time.parse_rfc3339(text)).is_err())
         }
         assert result is .Passed
     }
@@ -139,9 +170,9 @@ test "format_rfc3339 prints the shortest exact UTC text" {
             let days = if secs >= 0 { secs / 86400 } else { (secs + 1) / 86400 - 1 }
             let rem = (secs - days * 86400).to_u64()
             let date = std.time.civil_from_days(days)
-            let want = "${pad(date.year.to_u64(), 4)}-${pad(date.month.to_u64(), 2)}-${pad(date.day.to_u64(), 2)}T${pad(rem / 3600, 2)}:${pad(rem / 60 % 60, 2)}:${pad(rem % 60, 2)}"
+            let want = "${pad_u64(date.year.to_u64(), 4)}-${pad_u64(date.month.to_u64(), 2)}-${pad_u64(date.day.to_u64(), 2)}T${pad_u64(rem / 3600, 2)}:${pad_u64(rem / 60 % 60, 2)}:${pad_u64(rem % 60, 2)}"
             if nano > 0 {
-                let f = pad(nano, 9)
+                let f = pad_u64(nano, 9)
                 let end = 9u64
                 while f.byte(end - 1) == 48 { end -= 1 }
                 want.push(".${f[0..end]}")
@@ -153,7 +184,7 @@ test "format_rfc3339 prints the shortest exact UTC text" {
     }
 }
 
-test "UUID text round trips in either case and after() is the next id" {
+test "UUID text round trips in either case" {
     provide { Engine } {
         let result = property(seed: 86, trials: 3000) { mut tc =>
             let hi = tc.unsigned(0, std.u64.MAX)?
@@ -161,9 +192,9 @@ test "UUID text round trips in either case and after() is the next id" {
             let u = std.Uuid { hi, lo }
             let t = u.text()
             let want = "${std.text.fmt_hex_u64(hi >> 32, 8)}-${std.text.fmt_hex_u64((hi >> 16) & 0xffff, 4)}-${std.text.fmt_hex_u64(hi & 0xffff, 4)}-${std.text.fmt_hex_u64(lo >> 48, 4)}-${std.text.fmt_hex_u64(lo & 0xffff_ffff_ffff, 12)}"
-            let back = std.Uuid.parse(t) ?? std.Uuid.nil()
-            let up = std.Uuid.parse(std.text.ascii_upper_str(t)) ?? std.Uuid.nil()
-            .Some(t == want && back == u && up == u)
+            let back = try std.Uuid.parse(t)
+            let up = try std.Uuid.parse(std.text.ascii_upper_str(t))
+            .Some(t == want && back is .Ok(b) && b == u && up is .Ok(c) && c == u)
         }
         assert result is .Passed
     }

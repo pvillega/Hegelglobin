@@ -4,7 +4,11 @@ namespace hegelglobin
 priv struct Drawn { x: std.bigint.BigInt, limbs: Vec<u64>, neg: bool }
 
 priv fn draw_big(mut tc: Case, max_limbs: i64) -> Option<Drawn> needs { Engine } {
-    let n = tc.integer(0, max_limbs)?
+    draw_big_from(mut tc, 0, max_limbs)
+}
+
+priv fn draw_big_from(mut tc: Case, min_limbs: i64, max_limbs: i64) -> Option<Drawn> needs { Engine } {
+    let n = tc.integer(min_limbs, max_limbs)?
     let x = std.bigint.BigInt.zero()
     let limbs: Vec<u64> = []
     for _ in 0..n.to_u64() {
@@ -28,27 +32,9 @@ priv fn as_i64(u: u64) -> i64 {
     if u <= 9223372036854775807 { u.to_i64() } else { 0 - (std.u64.MAX - u).to_i64() - 1 }
 }
 
-priv fn add_small(mut a: Vec<u64>, k: u64) {
-    let carry = k
-    let i = 0u64
-    while carry > 0 {
-        if i == a.len() { a.push(0) }
-        let v = a[i] + carry % 1000000000
-        carry = carry / 1000000000 + v / 1000000000
-        a[i] = v % 1000000000
-        i += 1
-    }
-}
-
 /// Decimal text of `limbs` (most significant first) by base-1e9 arithmetic, sign included.
 priv fn oracle_decimal(d: Drawn) -> str {
-    let a: Vec<u64> = [0]
-    for limb in d.limbs {
-        mul_small(mut a, 4294967296)
-        mul_small(mut a, 4294967296)
-        add_small(mut a, limb)
-    }
-    let s = big_str(a)
+    let s = big_str(base1e9(d))
     if d.neg && s != "0" { "-".concat(s) } else { s }
 }
 
@@ -110,39 +96,116 @@ test "BigInt div_rem recovers a known quotient and remainder" {
     }
 }
 
-test "BigInt multiplication is commutative, distributive and invertible across Karatsuba sizes" {
+/// The magnitude of `d` in base 1e9, least significant first.
+priv fn base1e9(d: Drawn) -> Vec<u64> {
+    let a: Vec<u64> = [0]
+    for limb in d.limbs {
+        mul_small(mut a, 4294967296)
+        mul_small(mut a, 4294967296)
+        add_small(mut a, limb)
+    }
+    a
+}
+
+/// Decimal text of the product of `a` and `b`, by schoolbook multiplication in base 1e9.
+priv fn oracle_product(a: Drawn, b: Drawn) -> str {
+    let x = base1e9(a)
+    let y = base1e9(b)
+    let out = Vec.filled(x.len() + y.len() + 1, 0u64)
+    for i in 0..x.len() {
+        let carry = 0u64
+        for j in 0..y.len() {
+            let v = out[i + j] + x[i] * y[j] + carry
+            out[i + j] = v % 1000000000
+            carry = v / 1000000000
+        }
+        let k = i + y.len()
+        while carry > 0 {
+            let v = out[k] + carry
+            out[k] = v % 1000000000
+            carry = v / 1000000000
+            k += 1
+        }
+    }
+    let s = big_str(out)
+    if a.neg != b.neg && s != "0" { "-".concat(s) } else { s }
+}
+
+test "BigInt multiplication matches schoolbook multiplication across Karatsuba sizes" {
     provide { Engine } {
-        let result = property(seed: 64, trials: 800) { mut tc =>
-            let a = draw_big(mut tc, 60)?.x
-            let b = draw_big(mut tc, 60)?.x
+        let result = property(seed: 64, trials: 600) { mut tc =>
+            let a = draw_big(mut tc, 60)?
+            let b = draw_big(mut tc, 60)?
             let c = draw_big(mut tc, 30)?.x
-            let ab = a.mul(b)
-            let ok = ab == b.mul(a) && a.mul(b.add(c)) == ab.add(a.mul(c)) && a.mul(a) == a.mul(a.add(std.bigint.BigInt.one())).sub(a)
-            if !b.is_zero() { ok = ok && (ab.div(b) ?? std.bigint.BigInt.one()) == a && (ab.rem(b) ?? std.bigint.BigInt.one()).is_zero() }
-            .Some(ok && a.add(b).sub(b) == a)
+            let ab = a.x.mul(b.x)
+            let ok = ab.to_str() == oracle_product(a, b) && ab == b.x.mul(a.x) && a.x.mul(b.x.add(c)) == ab.add(a.x.mul(c))
+            if !b.x.is_zero() { ok = ok && (try ab.div(b.x)) is .Ok(q) && q == a.x && (try ab.rem(b.x)) is .Ok(r) && r.is_zero() }
+            .Some(ok && a.x.add(b.x).sub(b.x) == a.x)
         }
         assert result is .Passed
     }
 }
 
-test "BigInt bitwise operations obey two's complement identities and shifts are floor scaling" {
+test "BigInt multiplication of about 150 limbs matches schoolbook multiplication" {
+    provide { Engine } {
+        // Karatsuba switches to heap scratch above a 66-limb half stride, about 130 limbs.
+        let result = property(seed: 69, trials: 40) { mut tc =>
+            let a = draw_big_from(mut tc, 130, 170)?
+            let b = draw_big_from(mut tc, 130, 170)?
+            .Some(a.x.mul(b.x).to_str() == oracle_product(a, b) && a.x.mul(a.x).to_str() == oracle_product(a, a))
+        }
+        assert result is .Passed
+    }
+}
+
+/// The two's complement limbs of `d`, least significant first, sign-extended to `n` limbs.
+@overflow(wrap)
+priv fn twos_limbs(d: Drawn, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let k = d.limbs.len()
+    for i in 0..n { out.push(if i < k { d.limbs[k - 1 - i] } else { 0 }) }
+    if d.neg {
+        let carry = 1u64
+        for i in 0..n {
+            let v = ~out[i] + carry
+            carry = if carry == 1 && v == 0 { 1 } else { 0 }
+            out[i] = v
+        }
+    }
+    out
+}
+
+test "BigInt bitwise operations match two's complement limbs and shifts are floor scaling" {
     provide { Engine } {
         let result = property(seed: 65, trials: 1500) { mut tc =>
-            let a = draw_big(mut tc, 8)?.x
-            let b = draw_big(mut tc, 8)?.x
+            let da = draw_big(mut tc, 8)?
+            let db = draw_big(mut tc, 8)?
+            let a = da.x.clone()
+            let b = db.x.clone()
             let k = tc.unsigned(0, 300)?
+            // Limb by limb against two's complement: shr is floor division, so the low word of
+            // x.shr(64 * i) is limb i of x in two's complement.
+            let ta = twos_limbs(da, 10)
+            let tb = twos_limbs(db, 10)
+            let limbs_ok = true
+            for i in 0..10u64 {
+                let sh = 64 * i
+                limbs_ok = limbs_ok && a.bit_and(b).shr(sh).to_u64_wrapping() == (ta[i] & tb[i])
+                    && a.bit_or(b).shr(sh).to_u64_wrapping() == (ta[i] | tb[i])
+                    && a.bit_xor(b).shr(sh).to_u64_wrapping() == (ta[i] ^ tb[i])
+                    && a.bit_not().shr(sh).to_u64_wrapping() == ~ta[i]
+            }
             let p = std.bigint.BigInt.one().shl(k)
             let and = a.bit_and(b)
             let or = a.bit_or(b)
             let floor_q = {
-                let qr = std.bigint.BigInt.div_rem(a, p) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
-                let (q, r) = qr
+                let (q, r) = std.bigint.BigInt.div_rem(a, p) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
                 if r.is_neg() { q.sub(std.bigint.BigInt.one()) } else { q }
             }
             .Some(and.add(or) == a.add(b) && a.bit_xor(b) == or.sub(and)
                 && a.bit_not() == a.neg().sub(std.bigint.BigInt.one())
                 && a.shl(k) == a.mul(p) && a.shr(k) == floor_q
-                && a.bit_and(a.bit_not()).is_zero())
+                && a.bit_and(a.bit_not()).is_zero() && limbs_ok)
         }
         assert result is .Passed
     }
